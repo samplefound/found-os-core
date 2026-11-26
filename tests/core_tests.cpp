@@ -650,7 +650,7 @@ void audio_takes() {
     pattern.audio = take;
     CHECK(!pattern.empty() && pattern != Pattern {});
     CHECK(audio_take_name(7) == "Take 007.wav" && audio_take_of("Take 007.wav") == 7 && audio_take_of("Take 7.wav.part") == 0);
-    CHECK(audio_folder("/card/Melodee/Projects/Song.mlp") == "/card/Melodee/Projects/Song Audio");
+    CHECK(audio_folder("/card/FoundOS/Projects/Song.mlp") == "/card/FoundOS/Projects/Song Audio");
 
     auto project = std::make_unique<Project>();
     auto bank = std::make_unique<PatternBank>();
@@ -3293,9 +3293,9 @@ void xpm_writer() {
 
 // Melodee's own card folders the MPC's browsers leave out (model/card_folders.h): Cache and Crashes in Melodee/ only.
 void card_folders() {
-    CHECK(melodee_own_folder("/media/card/Melodee/Cache") && melodee_own_folder("/media/card/Melodee/Crashes"));
-    CHECK(!melodee_own_folder("/media/card/Melodee/Plugins") && !melodee_own_folder("/media/card/Samples/Cache")
-          && !melodee_own_folder("/media/card/Melodee/Projects/Crashes"));
+    CHECK(melodee_own_folder("/media/card/FoundOS/Cache") && melodee_own_folder("/media/card/FoundOS/Crashes"));
+    CHECK(!melodee_own_folder("/media/card/FoundOS/Plugins") && !melodee_own_folder("/media/card/Samples/Cache")
+          && !melodee_own_folder("/media/card/FoundOS/Projects/Crashes"));
 }
 
 // The auto sampler's files and the sheet's TIME: a sound the same on both sides (within a 24-bit step) goes into a
@@ -5672,24 +5672,24 @@ void card_sample_paths() {
     const std::string t = top.string();
     fs::remove_all(top);
     fs::create_directories(top / "Samples" / "Recorded");
-    fs::create_directories(top / "Melodee" / "Samples" / "Kits");
+    fs::create_directories(top / "FoundOS" / "Samples" / "Kits");
     { std::ofstream(top / "Samples" / "Recorded" / "TAKE 1.wav") << "x"; }
-    { std::ofstream(top / "Melodee" / "Samples" / "Kits" / "Kick.wav") << "x"; }
-    { std::ofstream(top / "Melodee" / "Samples" / "Kits" / "Kit.xpm") << "x"; }
-    CHECK(samples_folder(t) == t + "/Melodee/Samples" && sysex_folder(t) == t + "/Melodee/SysEx");
+    { std::ofstream(top / "FoundOS" / "Samples" / "Kits" / "Kick.wav") << "x"; }
+    { std::ofstream(top / "FoundOS" / "Samples" / "Kits" / "Kit.xpm") << "x"; }
+    CHECK(samples_folder(t) == t + "/FoundOS/Samples" && sysex_folder(t) == t + "/FoundOS/SysEx");
     CHECK(old_samples_folder(t) == t + "/Samples" && old_sysex_folder(t) == t + "/SysEx");
     CHECK(samples_folder("").empty() && sysex_folder("").empty() && old_samples_folder("").empty());
     CHECK(card_sample_path(t, t + "/Samples/Recorded/TAKE 1.wav") == t + "/Samples/Recorded/TAKE 1.wav"); // not moved
-    CHECK(card_sample_path(t, t + "/Samples/Kits/Kick.wav") == t + "/Melodee/Samples/Kits/Kick.wav");     // moved
-    CHECK(card_sample_path(t, t + "/Samples/Kits/Kit.xpm#3") == t + "/Melodee/Samples/Kits/Kit.xpm#3");   // a pad of a moved program
+    CHECK(card_sample_path(t, t + "/Samples/Kits/Kick.wav") == t + "/FoundOS/Samples/Kits/Kick.wav");     // moved
+    CHECK(card_sample_path(t, t + "/Samples/Kits/Kit.xpm#3") == t + "/FoundOS/Samples/Kits/Kit.xpm#3");   // a pad of a moved program
     CHECK(card_sample_path(t, t + "/Samples/Gone.wav") == t + "/Samples/Gone.wav");                       // on neither: as saved
-    CHECK(card_sample_path(t, t + "/Melodee/Samples/Kits/Kick.wav") == t + "/Melodee/Samples/Kits/Kick.wav");
+    CHECK(card_sample_path(t, t + "/FoundOS/Samples/Kits/Kick.wav") == t + "/FoundOS/Samples/Kits/Kick.wav");
     CHECK(card_sample_path(t, t + "/SamplesMore/Kick.wav") == t + "/SamplesMore/Kick.wav");               // not the folder
     CHECK(card_sample_path(t, "/content/Samples/Kick.wav") == "/content/Samples/Kick.wav");               // the internal drive
     CHECK(card_sample_path("", t + "/Samples/Kits/Kick.wav") == t + "/Samples/Kits/Kick.wav");            // no card
-    fs::create_directories(top / "Melodee" / "Samples" / "Recorded");                                     // both: the new one
-    { std::ofstream(top / "Melodee" / "Samples" / "Recorded" / "TAKE 1.wav") << "x"; }
-    CHECK(card_sample_path(t, t + "/Samples/Recorded/TAKE 1.wav") == t + "/Melodee/Samples/Recorded/TAKE 1.wav");
+    fs::create_directories(top / "FoundOS" / "Samples" / "Recorded");                                     // both: the new one
+    { std::ofstream(top / "FoundOS" / "Samples" / "Recorded" / "TAKE 1.wav") << "x"; }
+    CHECK(card_sample_path(t, t + "/Samples/Recorded/TAKE 1.wav") == t + "/FoundOS/Samples/Recorded/TAKE 1.wav");
     fs::remove_all(top);
 }
 
@@ -6872,7 +6872,7 @@ void long_samples_copied() {
     const auto base = fs::temp_directory_path() / ("melodee-copy-" + std::to_string(getpid()));
     fs::create_directories(base / "Samples");
     SampleCache cache;
-    cache.set_folder((base / "Melodee/Cache").string()); // made by the first copy
+    cache.set_folder((base / "FoundOS/Cache").string()); // made by the first copy
     const std::string source = (base / "Samples/SET.flac").string();
     { std::ofstream(source) << "not decoded here"; }
     const unsigned rate = 48000, frames = rate * 12;
@@ -6891,7 +6891,7 @@ void long_samples_copied() {
     what.rate = rate; what.frames = frames; what.channels = 2; what.bits = wav_copy_bits(24, false);
     bool made = false;
     const std::string copy = cache.wav_copy(source, what, read, &made);
-    CHECK(made && !copy.empty() && copy == cache.wav_of(source) && fs::path(copy).parent_path() == base / "Melodee/Cache");
+    CHECK(made && !copy.empty() && copy == cache.wav_of(source) && fs::path(copy).parent_path() == base / "FoundOS/Cache");
     CHECK(fs::path(copy).extension() == ".wav" && copy != cache.file_of(source) && !fs::exists(copy + ".part") && at == frames);
     CHECK(fs::file_size(copy) == 44 + uint64_t(frames) * 6 && fs::file_size(copy) <= SampleCache::wav_bytes(what));
 

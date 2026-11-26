@@ -12,7 +12,7 @@ namespace melodee {
 // the web page's file list still shows them, so crash reports can be downloaded.
 inline bool melodee_own_folder(const std::filesystem::path& dir) {
     const auto name = dir.filename().string();
-    return dir.parent_path().filename() == "Melodee" && (name == "Cache" || name == "Crashes");
+    return dir.parent_path().filename() == "FoundOS" && (name == "Cache" || name == "Crashes");
 }
 
 // Everything Melodee makes on the card is in Melodee/ at its top; the release's autorun/ is the only other folder
@@ -20,10 +20,10 @@ inline bool melodee_own_folder(const std::filesystem::path& dir) {
 // go in Melodee/Samples, and a MIDI track's .syx files are read from Melodee/SysEx. Older builds kept both at the
 // card's top: those folders are still read. Empty: no card.
 inline std::string samples_folder(const std::string& card_top) {
-    return card_top.empty() ? std::string() : (std::filesystem::path(card_top) / "Melodee" / "Samples").string();
+    return card_top.empty() ? std::string() : (std::filesystem::path(card_top) / "FoundOS" / "Samples").string();
 }
 inline std::string sysex_folder(const std::string& card_top) {
-    return card_top.empty() ? std::string() : (std::filesystem::path(card_top) / "Melodee" / "SysEx").string();
+    return card_top.empty() ? std::string() : (std::filesystem::path(card_top) / "FoundOS" / "SysEx").string();
 }
 // The folders at the card's top that older builds used.
 inline std::string old_samples_folder(const std::string& card_top) {

@@ -57,7 +57,7 @@ const EuclidLane* euclid_of(const Pattern& p, unsigned key) {
 }
 
 const char* variation_name(Variation v) {
-    static const char* names[] {"Thinner", "Busier", "Humanised", "Reversed", "Octave up", "Octave down"};
+    static const char* names[] {"Thinner", "Busier", "Humanized", "Reversed", "Octave up", "Octave down"};
     return names[unsigned(v) % unsigned(Variation::Count)];
 }
 

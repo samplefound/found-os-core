@@ -267,7 +267,7 @@ void Server::serve(int client) {
     if (request.method != "GET" && request.method != "HEAD" && request.method != "POST")
         return send_reply(client, error_reply(405, "Not allowed"), head_only);
     if (request.method == "POST") {
-        if (!request.headers.count("x-melodee")) return send_reply(client, error_reply(403, "Not from Melodee's page"), false);
+        if (!request.headers.count("x-melodee")) return send_reply(client, error_reply(403, "Not from Found OS's page"), false);
         if (request.headers.count("transfer-encoding")) return send_reply(client, error_reply(411, "Send a length"), false);
         auto length = request.headers.find("content-length");
         if (length == request.headers.end() || length->second.empty()

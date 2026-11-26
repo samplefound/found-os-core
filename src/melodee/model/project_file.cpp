@@ -31,9 +31,9 @@ struct LegacySynth {
     unsigned params, before_pressure; // its values, and how many a file from before params_version 1 carries
 };
 constexpr LegacySynth legacy_synths[] {
-    {legacy_engine::prophet, "Melodee/Plugins/Ellic Studio - VST - Melodee Poly", "Melodee Poly", "melodee-poly", 53, 50},
-    {legacy_engine::cz, "Melodee/Plugins/Ellic Studio - VST - Melodee PD", "Melodee PD", "melodee-pd", 20, 17},
-    {legacy_engine::sid, "Melodee/Plugins/Ellic Studio - VST - Melodee Chip", "Melodee Chip", "melodee-chip", 22, 18},
+    {legacy_engine::prophet, "FoundOS/Plugins/Ellic Studio - VST - Melodee Poly", "Melodee Poly", "melodee-poly", 53, 50},
+    {legacy_engine::cz, "FoundOS/Plugins/Ellic Studio - VST - Melodee PD", "Melodee PD", "melodee-pd", 20, 17},
+    {legacy_engine::sid, "FoundOS/Plugins/Ellic Studio - VST - Melodee Chip", "Melodee Chip", "melodee-chip", 22, 18},
 };
 
 // A VST2 plug-in's state as Melodee's VST2 hosts keep it (plugin/vst2_instance.cpp, vst2_bridge_instance.cpp: "MVS2",
@@ -904,7 +904,7 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
     bool links_known = false;     // SEQL: saved since sequence links
     bool mutes_known = false;     // SEQL version 2: saved since scenes keep mutes
     std::array<std::bitset<pattern_count>, track_count> played_on; // KEPT: patterns whose punches may reach past their end
-    if (data.size() < 8 || std::memcmp(data.data(), magic, 8)) return "not a Melodee project";
+    if (data.size() < 8 || std::memcmp(data.data(), magic, 8)) return "not a Found OS project";
     auto project = std::make_unique<Project>();
     auto patterns = std::make_unique<PatternBank>();
     std::array<bool, track_count> pad4 {};  // tracks whose pads had a PAD4 section

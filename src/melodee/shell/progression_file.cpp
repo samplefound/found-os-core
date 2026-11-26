@@ -123,7 +123,7 @@ bool write_progression(const std::string& path, const Progression& prog) {
     return !e;
 }
 
-std::string own_progression_folder(const std::string& card) { return card.empty() ? std::string() : card + "/Melodee/Progressions"; }
+std::string own_progression_folder(const std::string& card) { return card.empty() ? std::string() : card + "/FoundOS/Progressions"; }
 
 std::vector<std::string> list_progressions(const std::string& card, size_t limit) {
     std::vector<std::string> out;

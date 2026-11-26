@@ -859,7 +859,7 @@ std::string export_live_set(const Project& project, const PatternBank& patterns,
     x.close("Locators").close("Locators");
 
     const std::string document = std::string("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n") +
-        "<Ableton MajorVersion=\"5\" MinorVersion=\"12.0_12117\" SchemaChangeCount=\"10\" Creator=\"Melodee\" Revision=\"\">\n<LiveSet>" +
+        "<Ableton MajorVersion=\"5\" MinorVersion=\"12.0_12117\" SchemaChangeCount=\"10\" Creator=\"Found OS\" Revision=\"\">\n<LiveSet>" +
         "<NextPointeeId Value=\"100000\"/>" + x.text + "</LiveSet>\n</Ableton>\n";
     return write_set(document, where / (name + ".als"));
 }

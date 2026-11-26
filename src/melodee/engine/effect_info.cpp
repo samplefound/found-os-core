@@ -46,7 +46,7 @@ const EffectInfo effects[] {
     {K::Phaser, "Phaser", F::Motion, true, {P("RATE", 0, 100, 25, Format::Rate), P("DEPTH", 0, 100, 70), P("FEEDBACK", 0, 95, 40), mix(50), none, none},
      {40, 60, 76, 60, 40, 30, 40, 60, 76, 60, 40}},
     {K::PedalChorus, "Pedal chorus", F::Motion, true, {P("RATE", 0, 100, 35, Format::Rate), P("DEPTH", 0, 100, 60), P("TONE", 0, 100, 45), mix(50), none, none}, {30, 44, 58, 66, 58, 44, 30, 22, 30, 44, 58}},
-    {K::PedalPhaser, "Pedal phaser", F::Motion, true, {P("SPEED", 0, 100, 30, Format::Rate), P("DEPTH", 0, 100, 80), P("COLOUR", 0, 1, 0, Format::Switch), mix(50), none, none}, {40, 60, 76, 60, 40, 30, 40, 60, 76, 60, 40}},
+    {K::PedalPhaser, "Pedal phaser", F::Motion, true, {P("SPEED", 0, 100, 30, Format::Rate), P("DEPTH", 0, 100, 80), P("COLOR", 0, 1, 0, Format::Switch), mix(50), none, none}, {40, 60, 76, 60, 40, 30, 40, 60, 76, 60, 40}},
     {K::AutoPan, "Auto-pan", F::Motion, true, {P("RATE", 0, 100, 40, Format::Rate), P("DEPTH", 0, 100, 70), none, none, none, none},
      {80, 60, 30, 10, 30, 60, 80, 60, 30, 10, 30}},
     {K::Tremolo, "Tremolo", F::Motion, true, {P("RATE", 0, 100, 55, Format::Rate), P("DEPTH", 0, 100, 60), P("SHAPE", 0, 1, 0, Format::Choice, tremolo_shapes), none, none, none},
