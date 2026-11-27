@@ -282,7 +282,27 @@ struct Scene {
 
 // Drums: a drum plug-in's or drum machine's pads, as a kit's (model/scales.h pad_note()). Prog: each pad one chord
 // of the track's progression (model/progression.h). Files keep the number: new layouts go on the end.
-enum class PadLayout : uint8_t { Scale, Chromatic, Chords, Levels, Drums, Prog, Count };
+// Render (Found OS): each pad one of Render's chords, made by Render's engine in the project's key (src/melodee/render,
+// shell/render_pads.h), on a keygroup or synth track. An older build opens a Render track in Prog (TRAK's clamp).
+enum class PadLayout : uint8_t { Scale, Chromatic, Chords, Levels, Drums, Prog, Render, Count };
+
+// Found OS: a track's Render layout, Render for MPC's own controls at Render's own starting values: Lo-fi / Boom Bap
+// (genre 3) with Lo-fi's 7th chords (size 1) and Root bass (bass 1), Balanced (dev 1), Humanize Mechanical, Strum Off,
+// Direction Up, every row on its first take and every pad as made. The numbers are Render's (render_chords.h's
+// words): genre 0..6, size, dev and bass 0..2, hum, strum and dir 0..4, a row's take 0..19, a voicing -50..50.
+// Octave and Voice-lead are not kept: they stay at Render's defaults (Worn PK, 2026-11-26). The key and the scale
+// are the project's. Saved (RNDR) only where a track's differ from these.
+struct RenderSettings {
+    std::array<uint8_t, 4> rows {};  // each row of pads' take, the top row (pads 13-16) first, as Render's dials
+    uint8_t genre = 3, size = 1, dev = 1, bass = 1, hum = 0, strum = 0, dir = 0;
+    std::array<int8_t, 16> voice {}; // each pad's voicing, in steps from the chord as made, pad 1 first
+    bool size_touched = false, bass_touched = false; // set by hand: Genre no longer moves it (Render's own picker)
+    bool operator==(const RenderSettings& o) const {
+        return rows == o.rows && genre == o.genre && size == o.size && dev == o.dev && bass == o.bass && hum == o.hum && strum == o.strum
+            && dir == o.dir && voice == o.voice && size_touched == o.size_touched && bass_touched == o.bass_touched;
+    }
+    bool operator!=(const RenderSettings& o) const { return !(*this == o); }
+};
 
 constexpr unsigned max_chain = 8; // a track's pattern chain (seq-sheet2 B), patterns in the order played
 // A chained pattern in its last bar (`position` ticks into its `length`), when the next is queued for the bar line,
@@ -353,6 +373,7 @@ struct Track {
     Progression prog;
     int8_t prog_shift = 0;
     uint8_t prog_voicing = 0;
+    RenderSettings render; // Found OS: the Render layout's settings (above)
     // Note Repeat: every pad held, again on each step of its rate (engine/note_repeat.h).
     bool repeat = false;
     uint8_t repeat_rate = 4; // engine/arp.h, 4 is 1/16

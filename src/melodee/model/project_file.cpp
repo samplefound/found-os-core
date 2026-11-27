@@ -728,6 +728,17 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         }
         w.end(at);
     }
+    for (unsigned t = 0; t < track_count; ++t) { // Found OS: the Render layout's settings, where not Render's own (RenderSettings)
+        const auto& rs = project.tracks[t].render;
+        if (rs == RenderSettings {}) continue;
+        at = w.begin("RNDR");
+        w.u8(t); w.u8(1); // the section's version; later fields go after these, read while the section has more
+        for (auto row : rs.rows) w.u8(row);
+        w.u8(rs.genre); w.u8(rs.size); w.u8(rs.dev); w.u8(rs.bass); w.u8(rs.hum); w.u8(rs.strum); w.u8(rs.dir);
+        w.u8((rs.size_touched ? 1 : 0) | (rs.bass_touched ? 2 : 0));
+        for (auto v : rs.voice) w.u8(uint8_t(v));
+        w.end(at);
+    }
     for (unsigned t = 0; t < track_count; ++t) { // a pattern chain (seq-sheet2 B): the patterns in the order they play
         const auto& tr = project.tracks[t];
         if (tr.chain_count < 2) continue;
@@ -1444,6 +1455,19 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             tr.prog = prog;
             tr.prog_shift = int8_t(std::clamp(shift, -6, 5));
             tr.prog_voicing = uint8_t(voicing % 4);
+        } else if (name == "RNDR") { // Found OS: the Render layout's settings; without it Render's own (RenderSettings)
+            unsigned t = r.u8(), version = r.u8();
+            RenderSettings rs;
+            for (auto& row : rs.rows) row = uint8_t(std::min(r.u8(), 19u));
+            rs.genre = uint8_t(std::min(r.u8(), 6u)); rs.size = uint8_t(std::min(r.u8(), 2u));
+            rs.dev = uint8_t(std::min(r.u8(), 2u)); rs.bass = uint8_t(std::min(r.u8(), 2u));
+            rs.hum = uint8_t(std::min(r.u8(), 4u)); rs.strum = uint8_t(std::min(r.u8(), 4u)); rs.dir = uint8_t(std::min(r.u8(), 4u));
+            unsigned touched = r.u8();
+            rs.size_touched = (touched & 1) != 0; rs.bass_touched = (touched & 2) != 0;
+            for (auto& v : rs.voice) v = int8_t(std::clamp(int(int8_t(r.u8())), -50, 50));
+            if (!r.ok || t >= track_count || version < 1) continue;
+            project->tracks[t].render = rs;
+            // Fields a later version adds are read here, after `if (r.done()) continue;`, as FADR's are.
         } else if (name == "CHAN") { // a pattern chain (seq-sheet2 B); without it a track plays the one pattern
             unsigned t = r.u8(), count = r.u8();
             if (!r.ok || t >= track_count) continue;

@@ -37,9 +37,17 @@ inline const char* note_letter(unsigned pitch_class) {
 inline std::string note_name(int key) { return key < 0 ? std::string("-") : std::string(note_letter(unsigned(key) % 12)) + std::to_string(key / 12 - 1); }
 
 inline const char* layout_name(PadLayout layout) {
-    static const char* names[] {"Scale", "Chromatic", "Chords", "16 Levels", "Drums", "Prog"};
+    static const char* names[] {"Scale", "Chromatic", "Chords", "16 Levels", "Drums", "Prog", "Render"};
+    static_assert(sizeof(names) / sizeof(names[0]) == size_t(PadLayout::Count), "a name for every layout");
     return names[unsigned(layout) % unsigned(PadLayout::Count)];
 }
+
+// Found OS: the tracks Render's chords play on, a keygroup or a synth (a PLUGIN track); the Render layout is offered
+// there alone. A track whose pads play them: Render, not 16 Levels over it (src/melodee/shell/render_pads.h).
+inline bool render_engine(const Track& track) { return track.engine == EngineKind::Keygroup || track.engine == EngineKind::Plugin; }
+inline bool render_pads(const Track& track) { return track.layout == PadLayout::Render && !track.levels && render_engine(track); }
+// The last layout a track's LAYOUT card reaches: Render on a keygroup or synth track, Prog before it anywhere else.
+inline PadLayout last_layout(const Track& track) { return render_engine(track) ? PadLayout::Render : PadLayout::Prog; }
 
 // Drums (a plug-in or MIDI track): the pads play as a kit's do, whatever the
 // key, the octave or the transpose: pad 1 of bank A is note 36 and pad n of
