@@ -3,6 +3,7 @@
 #pragma once
 #include "melodee/engine/dsp.h"
 #include "melodee/engine/effect_info.h"
+#include "melodee/engine/runaway.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -107,6 +108,14 @@ public:
     // Roadmap P4: what a Compressor's or Gate's detector hears for the next process() only (another track or bus,
     // `frames` of it); nullptr: what goes through it.
     void set_key(const float* left, const float* right) { key_l = left; key_r = right; }
+    // The runaway guard (engine/runaway.h; Found OS 0.8.1, Worn PK): process() looks at what it gave, and one that
+    // ran away is silenced and cleared there and noted under `site` (runaway_site(); the host sets it, 0: nowhere
+    // named). gain_bound(): the most its own settings raise a sound by (an EQ's boosts, a compressor's makeup, a
+    // filter's resonance), which loud is measured against.
+    void set_site(uint32_t where) { site = where; }
+    uint32_t site_now() const { return site; }
+    float gain_bound() const { return bound; }
+    const RunawayWatch& runaway_watch() const { return watch; } // for the tests
 
 private:
     struct Biquad {
@@ -124,6 +133,10 @@ private:
     }
     void update_extra();                                    // the parity phase 7 effects (effects_extra.cpp)
     void process_extra(float* left, float* right, unsigned frames);
+    void run(float* left, float* right, unsigned frames, const float* keyed_l, const float* keyed_r); // the kind's frames
+    RunawayWatch watch;  // the guard's (Found OS 0.8.1)
+    uint32_t site = 0;
+    float bound = 1;     // update(): gain_bound()
     template <EffectKind Kind> void extra_frames_of(float* left, float* right, unsigned frames);
     void reverb(float& l, float& r);
     void reverb_block(float* l, float* r, unsigned frames); // reverb() for a run of up to 128 frames, a stage at a time

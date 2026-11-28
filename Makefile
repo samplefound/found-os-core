@@ -11,12 +11,19 @@ JUCE_SOURCES := $(shell grep -l juce $(CORE_SOURCES))
 TEST_SOURCES := $(filter-out $(JUCE_SOURCES),$(CORE_SOURCES)) tests/core_tests.cpp
 TEST_OBJECTS := $(patsubst %.cpp,build/obj/%.o,$(TEST_SOURCES))
 
+# Found OS 0.8.1 (Worn PK): every effect at its extremes, the runaway guard and the master's ceiling
+# (tests/runaway_tests.cpp), a binary of its own so it runs on its threads beside the rest.
+RUNAWAY_OBJECTS := $(patsubst %.cpp,build/obj/%.o,$(filter-out $(JUCE_SOURCES),$(CORE_SOURCES)) tests/runaway_tests.cpp)
+
 .PHONY: test
-test: build/core-tests
+test: build/core-tests build/runaway-tests
 	build/core-tests
+	build/runaway-tests
 build/core-tests: $(TEST_OBJECTS)
+	$(CXX) $(CXXFLAGS) $^ -o $@
+build/runaway-tests: $(RUNAWAY_OBJECTS)
 	$(CXX) $(CXXFLAGS) $^ -o $@
 build/obj/%.o: %.cpp
 	@mkdir -p $(@D)
 	$(CXX) $(CORE_CPPFLAGS) $(CXXFLAGS) -c $< -o $@
--include $(TEST_OBJECTS:.o=.d)
+-include $(TEST_OBJECTS:.o=.d) build/obj/tests/runaway_tests.d

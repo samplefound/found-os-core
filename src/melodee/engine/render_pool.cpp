@@ -77,9 +77,13 @@ void RenderPool::start(unsigned count, int priority, const int* cores) {
     stop();
     stopping.store(false);
     count = std::min<unsigned>(count, unsigned(tids.size()));
+    // Each worker waits for the generation to move on from this one, read here: one that only read it once it ran
+    // could read it after a stop() that came first (start, then stop at once), and sleep for good while stop() joined
+    // it. Found OS 0.8.1 (Worn PK): it hung the core tests now and then.
+    const uint32_t first = generation.load(std::memory_order_acquire);
     for (unsigned n = 0; n < count; ++n) {
         int core = cores ? cores[n] : -1;
-        threads.emplace_back([this, n, core] { work(n, core); });
+        threads.emplace_back([this, n, core, first] { work(n, core, first); });
         sched_param param {};
         param.sched_priority = priority;
         pthread_setschedparam(threads.back().native_handle(), SCHED_FIFO, &param); // best effort, as the audio thread's
@@ -136,7 +140,7 @@ void RenderPool::wake() {
     if (sleepers.load(std::memory_order_seq_cst)) wake_all(generation);
 }
 
-void RenderPool::work(unsigned n, int core) {
+void RenderPool::work(unsigned n, int core, uint32_t first) {
     flush_denormals();
     if (auto setup = worker_setup.load(std::memory_order_acquire)) setup();
 #if defined(__linux__)
@@ -148,7 +152,7 @@ void RenderPool::work(unsigned n, int core) {
 #if defined(__APPLE__)
     pthread_setname_np("melodee-render");
 #endif
-    uint32_t seen = generation.load(std::memory_order_acquire);
+    uint32_t seen = first;
     while (true) {
         // Wait for the next run: awake a little when it follows within the block, else asleep at once.
         uint32_t gen = generation.load(std::memory_order_acquire);

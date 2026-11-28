@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include "melodee/engine/runaway.h"
 #include "melodee/model/strip.h"
 #include <array>
 #include <cstdint>
@@ -25,6 +26,8 @@ public:
     // The running state back to silence, every value at its target at once (a project just loaded).
     void reset();
     const Strip& values() const { return strip_; }
+    // The runaway guard (engine/runaway.h; Found OS 0.8.1, Worn PK): where it is, for the notice (the host sets it).
+    void set_site(uint32_t where) { site_ = where; }
 
     static constexpr float band_q = 1.4142f;     // one octave wide
     static constexpr float glide_db = 120;        // dB a second, at most
@@ -58,6 +61,8 @@ private:
     float gain_ = 1;                             // the compressor's gain now, linear
     float reduction_ = 0;
     bool idle_ = true;
+    RunawayWatch watch_;
+    uint32_t site_ = 0;
 };
 
 } // namespace melodee

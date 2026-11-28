@@ -5,6 +5,7 @@
 #include "melodee/engine/rbj.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstdint>
 #include <cstring>
 #include <utility>
@@ -372,6 +373,16 @@ void ChannelStrip::process(float* l, float* r, unsigned frames, const float* key
             const float w = from + d * float(f + 1);
             const float mid = (l[f] + r[f]) * 0.5f, side = (l[f] - r[f]) * 0.5f * w;
             l[f] = mid + side; r[f] = mid - side;
+        }
+    }
+    // The runaway guard (engine/runaway.h; Found OS 0.8.1, Worn PK). A strip holds no loop: it gives more than its
+    // gains ask only when it is given it, so loud is never its own doing. What is not a number is, once it is in: its
+    // envelope and its bands' state would hold it for good. Then the block is silence and the strip starts again.
+    if (runaway_guard_on.load(std::memory_order_relaxed)) {
+        const auto verdict = watch_.check(l, r, frames, rate_, std::numeric_limits<float>::infinity());
+        if (verdict != RunawayWatch::Verdict::Calm) {
+            reset();
+            if (verdict == RunawayWatch::Verdict::Tripped) runaway_log.note(site_, RunawayWatch::Why::NotANumber, 0);
         }
     }
     check_idle();

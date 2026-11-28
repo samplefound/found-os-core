@@ -106,6 +106,10 @@ public:
     // instrument pad plays key 60 + its pitch + those (zones_on()); a kit's notes are pads (pad_note()). A single
     // sample with a note of its own plays from that note instead: k - set_keyed_root()'s key (model/scales.h keyed_root()).
     void set_keyed(bool on) { keyed = on; }
+    // Found OS: always Poly, whatever a program file or the pad says (Mono, a mono side): a keygroup track's, set by
+    // EngineHost (Worn PK, 2026-11-27). A kit's instrument pad keeps its program's Mono.
+    void set_poly(bool on) { poly = on; }
+    bool is_poly() const { return poly; }
     // A change lets go of what is held: its note offs would no longer find it.
     void set_keyed_root(int key) {
         key = std::clamp(key, 0, 127);
@@ -392,6 +396,7 @@ private:
     float bend = 0;   // semitones, set_bend
     bool pedal = false;
     bool keyed = false; // set_keyed()
+    bool poly = false;  // set_poly()
     int keyed_root = 60; // set_keyed_root()
     int keyed_note(int key) const;
     void release_key(int key); // note_off() in the kit's encoding

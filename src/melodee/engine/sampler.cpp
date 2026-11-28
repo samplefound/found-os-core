@@ -71,7 +71,7 @@ void SamplerEngine::start(Voice& v, const PadSound& sound, int pad, int velocity
     // plays one note at a time on a mono pad: set it to Poly for chords).
     if (sound.group)
         for (auto& o : voices) if (o.pad >= 0 && o.group == sound.group && o.pad != pad) o.choked = true;
-    if (sound.mono && !zone) // an instrument's press has cut these already: its layers must not cut each other
+    if (sound.mono && !zone && !poly) // an instrument's press has cut these already: its layers must not cut each other
         for (auto& o : voices) if (o.pad == pad && &o != &v) o.choked = true;
     end_stream(v);
     v = Voice {};
@@ -455,7 +455,8 @@ void SamplerEngine::zones_on(Multisample& multi, const PadSound& sound, int pad,
     // on to it, no new attack, sliding there. Else the press starts afresh, its pitch sliding from the last key: with
     // Legato only from a key still held (one let go before starts at its own pitch), without it always.
     // (On one side of a split only: its keys, and the notes sounding on them.)
-    const bool mono = multi.mono_at(key) && pad >= 0 && pad < int(sampler_pads);
+    // Found OS: a keygroup track (set_poly()) is always Poly, whatever its program file or pad says (Worn PK, 2026-11-27).
+    const bool mono = !poly && multi.mono_at(key) && pad >= 0 && pad < int(sampler_pads);
     if (mono && trigger < 0) hold_key(pad, semitones, vel);
     if (mono && multi.tied && trigger < 0 && carry(pad, semitones, multi.glide)) {
         key_velocity[size_t(key)] = uint8_t(vel); key_since[size_t(key)] = played_frames;
@@ -474,7 +475,7 @@ void SamplerEngine::zones_on(Multisample& multi, const PadSound& sound, int pad,
     for (auto& v : voices)
         if (v.zone && v.pad == pad && v.trigger == owner && v.key == key && v.held) { v.held = false; if (v.gate) { v.env.gate(false); v.filter_env.gate(false); } }
     for (auto& v : voices) // a mono pad: all it sounds; a mono program: what sounds on its mono keys
-        if (v.pad == pad && (sound.mono || (mono && (!v.zone || multi.mono_at(v.key))))) v.choked = true;
+        if (v.pad == pad && ((sound.mono && !poly) || (mono && (!v.zone || multi.mono_at(v.key))))) v.choked = true;
     const int articulation = multi.switched >= 0 ? multi.switched : multi.switch_default;
     key_velocity[size_t(key)] = uint8_t(vel); key_since[size_t(key)] = played_frames; // for its release samples
     seed = seed * 1664525u + 1013904223u;
@@ -612,7 +613,7 @@ void SamplerEngine::layers_on(const PadSound& sound, int pad, int velocity, int 
     }
     }
     if (kept && chosen) *kept = int8_t(picked[0]);
-    if (sound.mono) for (auto& v : voices) if (v.pad == pad) v.choked = true;
+    if (sound.mono && !poly) for (auto& v : voices) if (v.pad == pad) v.choked = true; // Found OS: a keygroup is Poly
     for (unsigned k = 0; k < chosen; ++k) {
         PadSound one = layer_sound(sound, picked[k]);
         one.mono = false; // cut above, once

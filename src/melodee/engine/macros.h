@@ -50,6 +50,11 @@ const ParamInfo& track_param_info(EngineKind engine, const Params& params, unsig
 class MacroStage {
 public:
     void set_pool(DelayPool* p) { pool = p; }
+    // The runaway guard's name for its slots (engine/runaway.h): track `track`'s three knobs.
+    void set_site(unsigned track) {
+        for (unsigned n = 0; n < macro_slots; ++n) slots[n].fx.set_site(runaway_site(RunawayPlace::Macro, track * macro_slots + n));
+    }
+    uint32_t growing_trips() const { uint32_t n = 0; for (const auto& s : slots) n += s.fx.runaway_watch().growing_trips(); return n; } // for the tests
     void set(unsigned slot, MacroKind kind, int value);
     void process(float* left, float* right, unsigned frames);
     void release(); // the track is no longer a plug-in's: delay memory back to the pool, tails gone

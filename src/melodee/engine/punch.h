@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
 #include "melodee/engine/dsp.h"
+#include "melodee/engine/runaway.h"
 #include "melodee/model/sampler.h"
 #include <array>
 #include <cstdint>
@@ -59,6 +60,12 @@ public:
     // The frames a repeat's turn crossfades over at the device's rate now (the frames a slice is long),
     // shorter for a short slice; for tests.
     static double seam_frames(double slice) { return std::max(1.0, std::min(seam_seconds * dsp::sample_rate(), slice / 4)); }
+    // The runaway guard (engine/runaway.h; Found OS 0.8.1, Worn PK): process() looks at what it gave; one that ran
+    // away is silenced and let go (clear()) there, and noted under `site` (the host sets it). gain_bound(): the most
+    // its own settings raise a sound by (a filter's resonance).
+    void set_site(uint32_t where) { site = where; }
+    float gain_bound() const;
+    const RunawayWatch& runaway_watch() const { return watch; } // for the tests
 
 private:
     bool repeats() const {
@@ -73,6 +80,8 @@ private:
     void begin_mpc();                                            // the MPC kinds' running state, at start
     void mpc(float dry_l, float dry_r, float& wet_l, float& wet_r, double since); // one sample of an MPC or Flex Beat kind
     std::array<int16_t, punch_params> param {};
+    RunawayWatch watch;
+    uint32_t site = 0;
     // Their running state: phases, filter and allpass stages, grains, the reverb's lines.
     double phase = 0, phase2 = 0;
     std::array<float, 16> st {};

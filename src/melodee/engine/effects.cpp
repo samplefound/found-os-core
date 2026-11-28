@@ -135,6 +135,7 @@ void Effect::set_param(unsigned index, int value) {
 void Effect::update() {
     auto pct = [&](unsigned n) { return p[n] / 100.0f; };
     mix = 1;
+    bound = 1;
     ratio = dsp::rate_ratio(); keep = dsp::model_frames(); noise_gain = dsp::noise_level();
     switch (current) {
     case K::Room: case K::Reverb: case K::Plate: case K::Shimmer: {
@@ -154,7 +155,16 @@ void Effect::update() {
         damp = dsp::fall_per_frame(pct(2) * (current == K::Plate ? 0.3f : 0.6f)); // the combs' low pass, its corner at any rate
         mix = pct(3);
         predelay = std::min(pre_length - 1, unsigned(pct(4) * 0.1f * fs()));
-        if (current == K::Shimmer) { predelay = 0; d = pct(4) * 0.5f; } // how much of the octave goes round again
+        if (current == K::Shimmer) { // how much of the octave goes round again
+            predelay = 0; d = pct(4) * 0.5f;
+            // Found OS 0.8.1 (Worn PK): the loop always loses. An octave up of the lowest frequencies is nearly where
+            // they were, and there the combs gain most: 0.12 / (1 - feedback) for the four of them on their 0.03 of
+            // the input. So what goes round is held to 0.9 of what would hold it level; at the initial SIZE and
+            // SHIMMER that binds from DECAY 94 up, and from 95 up it used to grow without end. A high pass near 30 Hz
+            // on the way back in (process()) takes out the offset that is its own octave up.
+            d = std::min(d, 0.9f * (1 - feedback) / 0.12f);
+            e = 1 - std::exp(-two_pi * 30 / fs());
+        }
         window = 2048.0f * dsp::device_frames(); // Shimmer's grains, 46 ms at any rate
         break;
     }
@@ -180,6 +190,7 @@ void Effect::update() {
         }
         formant_k = 1.2f - pct(1) * 1.1f; // narrower bands with more RESO
         mix = pct(3);
+        bound = 3; // three bands at unit peak, weighted 1.6 in all
         break;
     }
     case K::Echo: case K::TapeEcho: case K::PingPong:
@@ -189,6 +200,11 @@ void Effect::update() {
         mix = pct(2);
         b = 1 - std::exp(-two_pi * (800 + pct(current == K::TapeEcho ? 4 : 3) * 9000) / fs()); // tone: lowpass in the loop
         c = current == K::TapeEcho ? pct(3) : 0;                       // wow
+        // Tape echo's drive into its saturation: 1.2, so the loop's gain is 1.2 times FEEDBACK. Past 0.95 (FEEDBACK
+        // 80 up) it rang on its own forever, at about -4 dBFS (Found OS 0.8.1, Worn PK). There the gain now rises
+        // from 0.95 to 0.97 at FEEDBACK 95: each step longer still, and every one dies away.
+        e = 1.2f;
+        if (current == K::TapeEcho && a * 1.2f > 0.95f) e = (0.95f + 0.02f * (a * 1.2f - 0.95f) / (1.14f - 0.95f)) / a;
         break;
     case K::Chorus: case K::Flanger:
         a = rate_hertz(p[0]); b = pct(1);
@@ -215,12 +231,14 @@ void Effect::update() {
             shelf(coefficients, 6000, float(p[2]), true);
             eq[side * 3 + 2] = {coefficients[0], coefficients[1], coefficients[2], coefficients[3], coefficients[4], eq[side * 3 + 2].z1, eq[side * 3 + 2].z2};
         }
+        bound = db(float(std::max(p[0], 0) + std::max(p[1], 0) + std::max(p[2], 0))); // its boosts, as if they met
         break;
     }
     case K::Filter: {
         float hz = 20.0f * std::exp2(pct(0) * 9.97f);
         svf_g = std::tan(dsp::pi * std::min(hz, fs() * 0.45f) / fs());
         svf_k = 2 - 1.9f * pct(1);
+        bound = 1 / svf_k; // its resonance, at the cutoff
         break;
     }
     case K::Width: a = p[0] / 100.0f; break;
@@ -228,6 +246,7 @@ void Effect::update() {
         a = float(p[0]); b = float(std::max(p[1], 1)); c = db(float(p[2]));
         d = follow(time_seconds(p[3]) * 0.1f); e = follow(time_seconds(p[4]));
         mix = pct(5);
+        bound = c; // its makeup
         break;
     case K::Gate: // its level's fall, and the gain's way up
         a = db(float(p[0])); e = follow(time_seconds(p[1]));
@@ -236,6 +255,7 @@ void Effect::update() {
     case K::Transient: // the fast and slow levels' falls
         a = p[0] / 100.0f; b = p[1] / 100.0f; mix = pct(2);
         fall = {dsp::fall_per_frame(0.98f), dsp::fall_per_frame(0.9995f)};
+        bound = a > 0 || b > 0 ? 4.0f : 1.0f; // an attack or a sustain raised by up to 12 dB
         break;
     case K::Limiter: // LOOKAHEAD: frames the sound waits while the gain comes down to meet it
         a = db(float(p[0])); e = follow(time_seconds(p[1]) * 0.5f);
@@ -384,8 +404,10 @@ void Effect::frames_of(float* left, float* right, unsigned frames, const float* 
             ++write;
             break;
         case K::Shimmer: {
-            // The reverb hears the input and its own sound an octave up.
-            wet_l = l + shimmer_l * d; wet_r = r + shimmer_r * d;
+            // The reverb hears the input and its own sound an octave up, that through a high pass near 30 Hz
+            // (state[0] and [1] its low pass; Found OS 0.8.1).
+            state[0] += (shimmer_l - state[0]) * e; state[1] += (shimmer_r - state[1]) * e;
+            wet_l = l + (shimmer_l - state[0]) * d; wet_r = r + (shimmer_r - state[1]) * d;
             reverb(wet_l, wet_r);
             ++write;
             // Octave up: two taps read twice as fast as the line is written,
@@ -491,7 +513,7 @@ void Effect::frames_of(float* left, float* right, unsigned frames, const float* 
             float dl = delayed(line_l, write, back), dr = delayed(line_r, write, back);
             tone_l += (dl - tone_l) * b; tone_r += (dr - tone_r) * b;
             float fl = tone_l * a, fr = tone_r * a;
-            if (Kind == K::TapeEcho) { fl = dsp::soft_clip(fl * 1.2f); fr = dsp::soft_clip(fr * 1.2f); }
+            if (Kind == K::TapeEcho) { fl = dsp::soft_clip(fl * e); fr = dsp::soft_clip(fr * e); }
             if (Kind == K::PingPong) { line_l[write] = (l + r) * 0.5f + fr; line_r[write] = fl; }
             else { line_l[write] = l + fl; line_r[write] = r + fr; }
             wet_l = dl; wet_r = dr;
@@ -715,6 +737,7 @@ bool Effect::process_silent(float* left, float* right, unsigned frames) {
     process(left, right, frames);
     Effect* was = std::launder(reinterpret_cast<Effect*>(kept));
     was->rest(frames);
+    was->watch = watch; // the runaway guard's count of the time (runaway.h) is not part of what it holds
     if (std::memcmp(kept, static_cast<const void*>(this), sizeof(Effect)) == 0) return true;
     // Not to the byte. What may still differ: the running values that sound moves, where both the old and the new
     // are under rest_floor. A filter's last bits can go round for ever at 1e-38 under the flush to zero (a product
@@ -756,6 +779,19 @@ void Effect::process(float* left, float* right, unsigned frames) {
             return;
         }
     }
+    // The runaway guard (engine/runaway.h; Found OS 0.8.1, Worn PK): what it gave looked at; ran away, it is silence
+    // for this block, cleared, and noted.
+    const bool guarded = runaway_guard_on.load(std::memory_order_relaxed);
+    if (guarded && watch.wants_input()) watch.hear(left, right, frames, fs());
+    run(left, right, frames, keyed_l, keyed_r);
+    if (!guarded) return;
+    const auto verdict = watch.check(left, right, frames, fs(), bound);
+    if (verdict == RunawayWatch::Verdict::Calm) return;
+    clear();
+    if (verdict == RunawayWatch::Verdict::Tripped) runaway_log.note(site, watch.why_now(), uint8_t(current));
+}
+
+void Effect::run(float* left, float* right, unsigned frames, const float* keyed_l, const float* keyed_r) {
     if (current >= K::DiffDelay) { process_extra(left, right, frames); return; }
     const float* heard_l = keyed_l ? keyed_l : left; // a keyed Compressor or Gate hears its key (roadmap P4)
     const float* heard_r = keyed_r ? keyed_r : right;

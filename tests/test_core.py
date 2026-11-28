@@ -16,6 +16,8 @@ class CoreTests(unittest.TestCase):
         result = subprocess.run(["make", "-C", str(ROOT), "-j" + jobs, "test"], capture_output=True, text=True, timeout=1200)
         self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
         self.assertIn("core ok", result.stdout)
+        # Found OS 0.8.1 (Worn PK): every effect at its extremes, the runaway guard and the master's ceiling.
+        self.assertIn("runaway ok", result.stdout)
 
 
 if __name__ == "__main__":

@@ -14,7 +14,6 @@
 #include "melodee/shell/load_pool.h"
 #include "melodee/shell/stem_writer.h"
 #include "melodee/shell/sample_cache.h"
-#include "melodee/shell/stems.h"
 #include "melodee/shell/stream_holds.h"
 #include "melodee/shell/zone_shapes.h"
 #include <array>
@@ -216,20 +215,6 @@ public:
     int stems_result() const { return stems_done_.load(std::memory_order_acquire); }
     std::string card() const; // the card's top folder; empty without one
 
-    // Stems (shell/stems.h, shell/sample_library_stems.cpp). MIDI thread: slot `source`'s sample separated into its
-    // drums, bass, music and vocals, as Samples/Stems/<name> DRUMS.wav, <name> BASS.wav, <name> MUSIC.wav and
-    // <name> VOCALS.wav (the same free <name> for the four). take_stems() hands back the files written, or why
-    // there are none ("stopped": it was called off). One job at a time; stop_stems() and stems_progress() from any thread.
-    struct StemsRequest { uint16_t source = 0; char name[24] {}; bool best = false; };
-    bool separate(const StemsRequest& job) { return stems_wanted.push(job); }
-    void stop_stems() { separator.cancel(); }
-    StemsProgress stems_progress() const { return separator.progress(); }
-    bool take_stems(StemsResult& out);
-    // Where the separating program is: the stems folder of the card folder the app was copied from (a release's
-    // autorun/melodee, or where a boot menu keeps it), else autorun/melodee/stems, autorun/sample-base/stems or
-    // sample-base/stems at the card's top (shell/stems_find.h); or $MELODEE_STEMS_ENGINE. Empty when there is none.
-    // Its model is the file spleeter-4stems.f16 beside it, or $MELODEE_STEMS_MODEL.
-    static std::string stems_program(const std::string& card_top);
 
     // The Looper (docs/LOOPER.md, shell/looper_files.cpp). Commit to pad: loop `loop` into slot `slot`, as
     // Samples/Looper/L<n> Loop m.wav, once the audio thread lets it be read. A project's loops: written as
@@ -424,11 +409,6 @@ private:
     SpscQueue<4, Render> renders;
     void save_recall(const RecallJob& job);
     void drain_render();
-    // Stems: the job asked for, the one running, and what came of the last (under `lock`).
-    SpscQueue<2, StemsRequest> stems_wanted;
-    StemSeparator separator;
-    std::vector<StemsResult> stems_done;
-    void stems_service(const Platform& platform);
     // A sample made here, `data`'s left and right at `rate` Hz (a take, a recall or a render at the device's): written
     // so, as Samples/<folder>/<stem> n.wav when there is a card, kept as written at that rate (keep_capture()),
     // offered to `slot` and listed; `what` names it in a failure.

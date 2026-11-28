@@ -16,6 +16,9 @@ public:
     // heard at that render's first frame.
     virtual void midi(uint8_t status, uint8_t data1, uint8_t data2) = 0;
     virtual void silence() = 0; // every note off and the sound cut, as on Stop
+    // The runaway guard's (engine/runaway.h; Found OS 0.8.1, Worn PK): its state back to silence, from the audio
+    // thread, so nothing that may stall it. As it comes, silence().
+    virtual void reset() { silence(); }
     // An instrument adds its output into left/right; an effect works on them
     // in place. `frames` is at most the engine host's block.
     virtual void render(float* left, float* right, unsigned frames) = 0;

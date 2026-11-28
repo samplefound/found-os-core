@@ -148,6 +148,7 @@ void Effect::update_extra() {
         mix = pct(2);
         d = follow(0.001f + pct(4) * 0.05f); e = follow(0.02f + pct(5) * 0.5f);
         svf_k = 2 - 1.85f * pct(1);
+        bound = 1 / svf_k; // its resonance, at the cutoff (runaway.h)
         break;
     case K::Vintage: {
         const Machine& m = machines[std::clamp(p[0], 0, 3)];

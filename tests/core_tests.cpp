@@ -71,7 +71,6 @@
 #include "melodee/model/fader.h"
 #include "melodee/engine/effect_info.h"
 #include "melodee/model/sound_file.h"
-#include "melodee/shell/stems.h"
 #include "melodee/shell/sample_memory.h"
 #include "melodee/shell/stream_holds.h"
 #include "melodee/engine/stream_pager.h"
@@ -217,11 +216,28 @@ void layouts() {
     CHECK(pad_note(project, track, 1).key == 40);
     CHECK(pad_note(project, track, 7).key == 50 && pad_note(project, track, 7).root);
     CHECK(pad_note(project, track, 15).key == 64);
-    CHECK(note_name(38) == "D2" && note_name(60) == "C4");
+    // Found OS: notes named the Akai way, C3 the MPC's middle C (MIDI 60), A0 MIDI 33, C-2 MIDI 0 (Worn PK, 2026-11-27).
+    CHECK(note_name(60) == "C3" && note_name(33) == "A0" && note_name(38) == "D1" && note_name(0) == "C-2" && note_name(127) == "G8");
     track.layout = PadLayout::Chromatic;
     CHECK(pad_note(project, track, 5).key == 43);
     track.layout = PadLayout::Levels; track.last_note = 57;
     CHECK(pad_note(project, track, 9).key == 57 && level_velocity(0) < level_velocity(15) && level_velocity(15) == 127);
+    // Found OS: an instrument (a keygroup or plug-in track) by octave banks: Bank A on the root in Akai's octave 0, an
+    // octave a bank, Bank C (octave 2) a new track's; no transpose, no 16 Levels layout; past MIDI 127 nothing.
+    Track keys;
+    keys.engine = EngineKind::Keygroup; keys.octave = 2; keys.transpose = 5;
+    CHECK(pad_note(project, keys, 0).key == 50 && pad_note(project, keys, 0).root && pad_note(project, keys, 1).key == 52); // D2 (Akai), up D Dorian
+    keys.octave = 0; CHECK(pad_note(project, keys, 0).key == 26);
+    keys.octave = 7; CHECK(pad_note(project, keys, 0).key == 110 && pad_note(project, keys, 15).key == -1);
+    keys.layout = PadLayout::Chromatic; CHECK(pad_note(project, keys, 17).key == 127 && pad_note(project, keys, 18).key == -1);
+    keys.octave = 2; keys.layout = PadLayout::Levels; CHECK(pad_note(project, keys, 0).key == 50); // an older file's: Scale's
+    Track old = keys;
+    old.layout = PadLayout::Prog; old.levels = true; old.chord = true; old.octave = -1; old.levels_kind = uint8_t(LevelsKind::Chords);
+    found_track_rules(old);
+    CHECK(old.layout == PadLayout::Scale && !old.levels && !old.chord && old.octave == 0 && old.levels_kind == uint8_t(LevelsKind::Scale));
+    Track kit; kit.engine = EngineKind::Sampler; kit.levels = true; kit.octave = -1; kit.layout = PadLayout::Chords;
+    found_track_rules(kit);
+    CHECK(kit.levels && kit.octave == -1 && kit.layout == PadLayout::Scale); // a kit keeps its 16 Levels and its octave
 }
 
 // A solo counts only on a track that plays something (Track::used(), as the pad lights have it): an empty track left
@@ -1165,23 +1181,7 @@ void project_files() {
     CHECK(!load_project({1, 2, 3}, *copy, *copy_bank).empty());
 }
 void helpers() {
-    // Chords from the scale: pad 2 in D Dorian from octave 3 is Em7, E3 G3 B3 D4 (the Chord board).
-    Project project;
-    project.root = 2; project.scale = 2;
-    Track track;
-    track.octave = 2; track.chord_type = 1;
-    std::array<int, notes_per_step> keys {};
-    CHECK(chord_notes(project, track, 1, keys) == 4 && keys[0] == 40 && keys[1] == 43 && keys[2] == 47 && keys[3] == 50);
-    CHECK(chord_name(project, track, 1) == "Em7" && chord_name(project, track, 0) == "Dm7");
-    track.chord_invert = 1;
-    chord_notes(project, track, 1, keys);
-    CHECK(keys[0] == 43 && keys[3] == 52); // first inversion: E goes up
-    track.chord_type = 4; track.chord_invert = 0;
-    CHECK(chord_notes(project, track, 0, keys) == 3 && keys[2] == keys[0] + 12 && chord_name(project, track, 0) == "D5");
-    track.chord_type = 1; track.transpose = 2; // the pads moved a tone, E Dorian: pad 2 is F#, its chord F#m7 (not Em7 under it)
-    CHECK(chord_notes(project, track, 1, keys) == 4 && keys[0] == pad_note(project, track, 1).key && keys[0] == 42 && keys[3] == 52);
-    CHECK(chord_name(project, track, 1) == "F#m7");
-    track.transpose = 0;
+    // Found OS: Melodee's one-pad chord from the scale (chord_notes) is gone; Render is the only way to chords.
     { // Any keys held together, named (stage-preset B): the shape over a root, the bass after a slash when it is not the root.
         const int dm7[] {38, 41, 45, 48}, c[] {48, 52, 55}, c_e[] {52, 55, 60}, one[] {60}, odd[] {60, 61}, gsus4[] {43, 48, 50};
         CHECK(name_chord(dm7, 4) == "Dm7" && name_chord(c, 3) == "C" && name_chord(c_e, 3) == "C/E");
@@ -4378,6 +4378,9 @@ void render_worker_setup() {
     }
     set_worker_setup(nullptr);
     CHECK(setups_run.load() == 2 && setup_on_worker.load() == 2); // once a worker, on the worker, not again a run
+    // A pool stopped as soon as it is started: its workers end however late they start. Found OS 0.8.1 (Worn PK): one
+    // that started after stop() slept for good, and stop() waited for it (a stall, not a failure).
+    for (int round = 0; round < 500; ++round) { RenderPool quick; quick.start(3, 0); quick.stop(); }
 }
 
 // Rendering on several cores (engine/render_pool.h): a busy project sounds the same, sample for sample, with
@@ -5018,6 +5021,38 @@ void keygroup_split() {
     const float even = level();
     r.engine->note_off(72);
     CHECK(soft < 0.4f * one && even > 0.8f * one);
+}
+
+// Found OS: a KEYGROUP track is always Poly (Worn PK, 2026-11-27: "Always Poly, even when a program file asks for
+// Mono"): with set_poly(), as EngineHost sets it for a keygroup track, neither the program's Mono nor the pad's cuts a
+// held note; without it (a kit's instrument pad) the program's Mono still does.
+void keygroup_poly() {
+    const double rate = dsp::sample_rate();
+    for (bool poly : {true, false}) {
+        ZoneRig r;
+        r.part(zone_tone(220, 0.25f, 3 * 44100));
+        auto& z = r.zone(0); z.root = 60;
+        r.pad.release = 0; r.pad.mono = true;
+        r.multi->mono = true; r.multi->tied = false; r.multi->glide = 0;
+        r.build(PadPlay::Gate);
+        r.engine->set_keyed(true);
+        r.engine->set_poly(poly);
+        auto level = [&] { r.run(2000); return zone_rms(r.run(unsigned(rate * 0.05)), 0, unsigned(rate * 0.05)); };
+        r.engine->note_on(48, 127);
+        const double one = level();
+        CHECK(one > 0.02);
+        r.engine->note_on(55, 127); // a fifth over it
+        const double two = level();
+        CHECK(poly ? two > 1.25 * one : two < 1.15 * one);
+        r.engine->note_off(48); r.engine->note_off(55);
+    }
+    auto host = std::make_unique<EngineHost>();
+    auto project = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    load_sound(project->tracks[0], EngineKind::Keygroup, 0);
+    load_sound(project->tracks[1], EngineKind::Sampler, 0);
+    host->load(*project, *bank);
+    CHECK(host->track_sampler(0).is_poly() && !host->track_sampler(1).is_poly()); // a keygroup track's, not a kit's
 }
 
 void keygroup_glide() {
@@ -6498,7 +6533,7 @@ void instrument_formats_p3() {
         CHECK(!first.none && first.shown == 60 && first.semitones == -2); // a hit plays 60 + the pad's Semi + these
         CHECK(levels_of(*project, t, 2).shown == 65 && levels_of(*project, t, 3).shown == 70 && levels_of(*project, t, 15).shown == 82);
         std::array<LevelsKind, 6> types {};
-        CHECK(levels_types(*project, t, types) == 6 && types[2] == LevelsKind::Zones && types[5] == LevelsKind::Chords);
+        CHECK(levels_types(*project, t, types) == 5 && types[2] == LevelsKind::Zones && types[4] == LevelsKind::Filter); // Found OS: no Chords
         CHECK(zone_key_count(ref) == 23 && zone_pages(ref) == 2);
         t.octave = kit_level_octave + 1; // − / +: the next page
         CHECK(levels_of(*project, t, 0).shown == 83 && levels_of(*project, t, 6).shown == 89 && levels_of(*project, t, 7).none);
@@ -6513,7 +6548,7 @@ void instrument_formats_p3() {
         // a plain sample's pad has no Zones: it plays as Scale
         std::snprintf(project->samples.edit(6).path, sizeof(SampleRef::path), "/media/card/Samples/Hit.wav");
         t.pads[4].sample = 6; t.levels_pad = 4;
-        CHECK(!levels_of(*project, t, 0).none && levels_types(*project, t, types) == 5 && levels_opening(*project, t) == LevelsKind::Scale);
+        CHECK(!levels_of(*project, t, 0).none && levels_types(*project, t, types) == 4 && levels_opening(*project, t) == LevelsKind::Scale);
     }
 }
 
@@ -9890,6 +9925,7 @@ int main() {
     sample_rates_p2();
     sampler_zones();
     keygroup_glide();
+    keygroup_poly();
     keygroup_split();
     live_pad_values();
     note_pitches();

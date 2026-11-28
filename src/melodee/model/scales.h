@@ -33,8 +33,8 @@ inline const char* note_letter(unsigned pitch_class) {
     static const char* names[] {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
     return names[pitch_class % 12];
 }
-// C4 is MIDI 60, so D2 is 38.
-inline std::string note_name(int key) { return key < 0 ? std::string("-") : std::string(note_letter(unsigned(key) % 12)) + std::to_string(key / 12 - 1); }
+// Found OS: Akai's names, so C3 is MIDI 60 (the MPC's middle C), A0 is 33 and C-2 is 0 (Worn PK, 2026-11-27).
+inline std::string note_name(int key) { return key < 0 ? std::string("-") : std::string(note_letter(unsigned(key) % 12)) + std::to_string(key / 12 - 2); }
 
 inline const char* layout_name(PadLayout layout) {
     static const char* names[] {"Scale", "Chromatic", "Chords", "16 Levels", "Drums", "Prog", "Render"};
@@ -44,10 +44,30 @@ inline const char* layout_name(PadLayout layout) {
 
 // Found OS: the tracks Render's chords play on, a keygroup or a synth (a PLUGIN track); the Render layout is offered
 // there alone. A track whose pads play them: Render, not 16 Levels over it (src/melodee/shell/render_pads.h).
+// They are the instruments too (Worn PK, 2026-11-27: "One pad plays one note, nothing else"): no 16 Levels, always
+// Poly, no Transpose, and PAD BANK steps their octave (octave_banks() below); Render is their only chords.
 inline bool render_engine(const Track& track) { return track.engine == EngineKind::Keygroup || track.engine == EngineKind::Plugin; }
 inline bool render_pads(const Track& track) { return track.layout == PadLayout::Render && !track.levels && render_engine(track); }
-// The last layout a track's LAYOUT card reaches: Render on a keygroup or synth track, Prog before it anywhere else.
-inline PadLayout last_layout(const Track& track) { return render_engine(track) ? PadLayout::Render : PadLayout::Prog; }
+// Found OS: the layouts K3 LAYOUT offers, in order: Scale, Chromatic, 16 Levels (a MIDI track's; an instrument has
+// none), Drums (a plug-in or MIDI track), Render last (an instrument). Melodee's Chords and Prog stay in PadLayout so
+// older files load (they open as Scale, found_track_rules()), never offered. The card turns through this list.
+constexpr unsigned layout_choice_most = 5;
+inline unsigned layout_choices(const Track& track, std::array<PadLayout, layout_choice_most>& out) {
+    unsigned n = 0;
+    out[n++] = PadLayout::Scale;
+    out[n++] = PadLayout::Chromatic;
+    if (track.engine == EngineKind::Midi) out[n++] = PadLayout::Levels;
+    if (track.engine == EngineKind::Plugin || track.engine == EngineKind::Midi) out[n++] = PadLayout::Drums;
+    if (render_engine(track)) out[n++] = PadLayout::Render;
+    return n;
+}
+// The track's layout's place in that list (one it does not offer: Scale's, the first).
+inline unsigned layout_choice(const Track& track) {
+    std::array<PadLayout, layout_choice_most> list {};
+    const unsigned n = layout_choices(track, list);
+    for (unsigned k = 0; k < n; ++k) if (list[k] == track.layout) return k;
+    return 0;
+}
 
 // Drums (a plug-in or MIDI track): the pads play as a kit's do, whatever the
 // key, the octave or the transpose: pad 1 of bank A is note 36 and pad n of
@@ -123,7 +143,25 @@ inline unsigned prog_key(const Track& track) { return unsigned((int(track.prog.r
 // The key pad 0..15 (pad 1 bottom left) plays on a track, and whether it is
 // a root. 16 Levels plays the track's last note on every pad.
 struct PadNote { int key; bool root; };
+// Found OS: an instrument's pads (a keygroup's or a synth's, not Drums) by octave banks, as on Worn PK's Live 3: PAD
+// BANK steps Track::octave, 0..7 for banks A..H, Bank A starting on the key's root in Akai's octave 0 (root A: A0,
+// MIDI 33) and each bank an octave up, so Bank C (a new track's) starts on MIDI 48 + the root. No transpose. A pad
+// past MIDI 127 plays nothing (key -1).
+inline bool octave_banks(const Track& track) { return render_engine(track) && !drum_pads(track); }
+inline unsigned octave_bank(const Track& track) { return unsigned(std::clamp<int>(track.octave, 0, 7)); }
+inline int pad_transpose(const Track& track) { return render_engine(track) ? 0 : track.transpose; }
 inline PadNote pad_note(const Project& project, const Track& track, unsigned pad) {
+    if (octave_banks(track)) { // any layout but Drums: Scale's notes unless Chromatic (an older file's Chords or Prog too)
+        const int base = 12 * (int(octave_bank(track)) + 2) + project.root;
+        PadNote out {base + int(pad), pad % 12 == 0};
+        if (track.layout != PadLayout::Chromatic) {
+            std::array<uint8_t, 12> degrees {};
+            unsigned count = scale_degrees(project.scale, degrees);
+            out = {base + 12 * int(pad / count) + degrees[pad % count], pad % count == 0};
+        }
+        if (out.key > 127) out.key = -1;
+        return out;
+    }
     int base = 12 * (track.octave + 1) + project.root + track.transpose;
     switch (track.layout) {
     case PadLayout::Chromatic: return {base + int(pad), pad % 12 == 0};
@@ -183,11 +221,12 @@ inline LevelsRange levels_range(LevelsKind k) {
     default: return {0, 0};
     }
 }
-// The types a track's K1 turns through, Scale first: a kit has Filter as well; Chords last.
+// The types a track's K1 turns through, Scale first: a kit has Filter as well. Found OS: no Chords (Render is the
+// only way to chords, Worn PK, 2026-11-27); the list's unused places repeat its last.
 inline unsigned levels_types(bool kit, std::array<LevelsKind, 5>& out) {
-    if (kit) { out = {LevelsKind::Scale, LevelsKind::Tune, LevelsKind::Velocity, LevelsKind::Filter, LevelsKind::Chords}; return 5; }
-    out = {LevelsKind::Scale, LevelsKind::Tune, LevelsKind::Velocity, LevelsKind::Chords, LevelsKind::Chords};
-    return 4;
+    if (kit) { out = {LevelsKind::Scale, LevelsKind::Tune, LevelsKind::Velocity, LevelsKind::Filter, LevelsKind::Filter}; return 4; }
+    out = {LevelsKind::Scale, LevelsKind::Tune, LevelsKind::Velocity, LevelsKind::Velocity, LevelsKind::Velocity};
+    return 3;
 }
 // A track becoming Drums (K3 on Keys, or a drum plug-in loaded): its bank one of A-D, its 16 Levels in velocity.
 inline void use_drum_pads(Track& track) {
@@ -276,8 +315,8 @@ inline unsigned levels_types(const Project& project, const Track& track, std::ar
     std::array<LevelsKind, 5> base {};
     unsigned count = levels_types(track, base);
     if (!drum_pads(track) && levels_instrument(project, track)) {
-        out = {LevelsKind::Scale, LevelsKind::Tune, LevelsKind::Zones, LevelsKind::Velocity, LevelsKind::Filter, LevelsKind::Chords};
-        return 6;
+        out = {LevelsKind::Scale, LevelsKind::Tune, LevelsKind::Zones, LevelsKind::Velocity, LevelsKind::Filter, LevelsKind::Filter};
+        return 5;
     }
     for (unsigned n = 0; n < 5; ++n) out[n] = base[n];
     out[5] = base[0];
@@ -332,6 +371,19 @@ inline Level levels_of(const Project& project, const Track& track, unsigned pad)
     default: out.velocity = std::clamp(at, 1, 127); out.shown = out.velocity; break;
     }
     return out;
+}
+
+// A track as Found OS plays it, after a file or an older build: Melodee's Chords and Prog layouts as Scale, its
+// one-pad chord off, 16 Levels' Chords type as Scale; an instrument with no 16 Levels (neither the button's nor the
+// layout), on Bank A-H (Track::octave 0..7). Kits keep their 16 Levels.
+inline void found_track_rules(Track& track) {
+    if (track.layout == PadLayout::Chords || track.layout == PadLayout::Prog) track.layout = PadLayout::Scale;
+    track.chord = false;
+    if (track.levels_kind == uint8_t(LevelsKind::Chords)) track.levels_kind = uint8_t(LevelsKind::Scale);
+    if (!render_engine(track)) return;
+    track.levels = false;
+    if (track.layout == PadLayout::Levels) track.layout = PadLayout::Scale;
+    track.octave = int8_t(std::clamp<int>(track.octave, 0, 7));
 }
 
 } // namespace melodee

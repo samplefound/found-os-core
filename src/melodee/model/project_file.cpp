@@ -1745,6 +1745,7 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
     if (!mutes_known) mutes_from_mix(*project); // from before scenes kept mutes: each keeps the mute as saved
     for (unsigned t = 0; t < track_count; ++t) // freeze plan F3: takes only on audio tracks' patterns
         if (project->tracks[t].engine != EngineKind::Audio) for (auto& p : patterns->at[t]) p.audio = AudioRegion {};
+    for (auto& tr : project->tracks) found_track_rules(tr); // Found OS: no Melodee chords, instruments one note a pad (model/scales.h)
     target = *project;
     target_patterns = *patterns;
     if (version) *version = file_version;

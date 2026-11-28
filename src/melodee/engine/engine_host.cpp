@@ -66,6 +66,25 @@ EngineHost::EngineHost(bool lean, unsigned delay_blocks)
     // Build every engine's static tables now, not on the audio thread.
     for (unsigned k = 0; k < unsigned(EngineKind::Count); ++k) (void)engine_info(EngineKind(k));
     knob_in.set_bypass(true); // Rec Input FX rests until a take waits or runs (render())
+    { // the runaway guard's names for where each effect runs (engine/runaway.h; Found OS 0.8.1, Worn PK)
+        using P = RunawayPlace;
+        for (unsigned c = 0; c < mix_chain_count; ++c)
+            for (unsigned k = 0; k < max_slots; ++k) fx[c][k].set_site(runaway_site(P::Chain, c * max_slots + k));
+        for (unsigned t = 0; t < track_count; ++t) {
+            for (unsigned pad = 0; pad < sampler_pads; ++pad)
+                for (unsigned k = 0; k < pad_slots; ++k) (*pad_fx)[t][pad][k].set_site(runaway_site(P::Pad, (t * sampler_pads + pad) * pad_slots + k));
+            slots[t].plugin.set_site(t);
+        }
+        knob.set_site(runaway_site(P::Knob, 0));
+        knob_in.set_site(runaway_site(P::KnobIn, 0));
+        punch.set_site(runaway_site(P::Punch, 0));
+        for (unsigned s = 0; s < live_slots; ++s) {
+            live[s].punch.set_site(runaway_site(P::Punch, 1 + s));
+            kept[s].punch.set_site(runaway_site(P::Punch, 1 + live_slots + s));
+        }
+        flex.set_site(runaway_site(P::Flex, 0));
+        for (unsigned n = 0; n < strip_channels; ++n) strips[n].set_site(runaway_site(P::Strip, n));
+    }
     { // freeze plan F2b: the centre's pan law worked out as set_pan() works it out at run time
         volatile int held = 0;
         int middle = held;
@@ -475,6 +494,7 @@ void EngineHost::select_engine(Slot& slot, EngineKind kind) {
     slot.sampler.set_samples(&samples);
     slot.sampler.set_chops(&chops.at); // slice hits (issue 24)
     slot.sampler.set_keyed(kind == EngineKind::Keygroup); // its notes MIDI notes on pad 1
+    slot.sampler.set_poly(kind == EngineKind::Keygroup);  // Found OS: an instrument plays Poly, always
     slot.arp.top = kind == EngineKind::Sampler ? int(sampler_last_key) : 127; // a kit's notes run past 127
     for (auto& off : slot.offs) off.key = -1;
     slot.held = {};
@@ -1535,7 +1555,21 @@ void EngineHost::run_chain(unsigned chain, float* left, float* right, unsigned f
         if (effect.kind() == EffectKind::Plugin) { // the rack's plug-in for the entry it names; none yet: through
             quiet = false; why = 'p'; // a plug-in rests by its own gate
             auto* runner = runner_of(unsigned(effect.param(0)));
-            if (runner && !effect.bypassed()) runner->render(left, right, frames);
+            if (runner && !effect.bypassed()) {
+                // The runaway guard (engine/runaway.h; Found OS 0.8.1, Worn PK): a third-party plug-in can run away too.
+                // It cannot be cleared as Melodee's own are, so it is reset as far as the audio thread can, and kept
+                // silent for as long as it stays loud.
+                auto& watch = plugin_watch[chain][k];
+                const bool guarded = runaway_guard_on.load(std::memory_order_relaxed);
+                if (guarded && watch.wants_input()) watch.hear(left, right, frames, dsp::sample_rate());
+                runner->render(left, right, frames);
+                const auto verdict = guarded ? watch.check(left, right, frames, dsp::sample_rate()) : RunawayWatch::Verdict::Calm;
+                if (verdict != RunawayWatch::Verdict::Calm) {
+                    runner->reset();
+                    if (verdict == RunawayWatch::Verdict::Tripped)
+                        runaway_log.note(runaway_site(RunawayPlace::Chain, chain * max_slots + k), watch.why_now(), uint8_t(EffectKind::Plugin));
+                }
+            }
             continue;
         }
         if (!quiet) { effect.process(left, right, frames); continue; }
@@ -3777,6 +3811,13 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
     flex.process(master_l, master_r, frames); // held or not: its history always holds what just played (run_live())
     run_live(255, master_l, master_r, frames);
     comp.process(master_l, master_r, frames); // the master compressor (Shift + Pad 5), before main volume
+    // Found OS 0.8.1 (Worn PK): from here on, a sample that is not a number is silence (the meters, the take, the
+    // render and the jacks after them), whatever made it.
+    if (!(block_peak(master_l, master_r, frames) <= std::numeric_limits<float>::max()))
+        for (unsigned f = 0; f < frames; ++f) {
+            if (!std::isfinite(master_l[f])) master_l[f] = 0.0f;
+            if (!std::isfinite(master_r[f])) master_r[f] = 0.0f;
+        }
     if (loops.on()) { // the mix as a loop records it (as Resample hears it)
         std::copy(master_l, master_l + frames, source_l[looper::source_mix]);
         std::copy(master_r, master_r + frames, source_r[looper::source_mix]);
@@ -3842,13 +3883,13 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         out_l = std::max(std::fabs(master_l[f]), out_l * meter_fall); // the mix, for the meters
         out_r = std::max(std::fabs(master_r[f]), out_r * meter_fall);
         float park = park_fading ? park_gain.at(f) : 1.0f, v = volume_now.at(f) * park;
-        float left = dsp::master_clip(master_l[f] * v), right = dsp::master_clip(master_r[f] * v);
+        float left = dsp::device_sample(master_l[f] * v), right = dsp::device_sample(master_r[f] * v);
         peak = std::max(peak, std::max(std::fabs(left), std::fabs(right)));
-        out[2 * f] = int32_t(std::clamp(left, -0.999f, 0.999f) * 2147483647.0f);
-        out[2 * f + 1] = int32_t(std::clamp(right, -0.999f, 0.999f) * 2147483647.0f);
+        out[2 * f] = int32_t(left * 2147483647.0f);
+        out[2 * f + 1] = int32_t(right * 2147483647.0f);
         if (fixed) { // USB-C at full main volume: the knob left out, a Park's fade kept
-            fixed[2 * f] = int32_t(std::clamp(dsp::master_clip(master_l[f] * park), -0.999f, 0.999f) * 2147483647.0f);
-            fixed[2 * f + 1] = int32_t(std::clamp(dsp::master_clip(master_r[f] * park), -0.999f, 0.999f) * 2147483647.0f);
+            fixed[2 * f] = int32_t(dsp::device_sample(master_l[f] * park) * 2147483647.0f);
+            fixed[2 * f + 1] = int32_t(dsp::device_sample(master_r[f] * park) * 2147483647.0f);
         }
     }
     output_peak.store(peak, std::memory_order_relaxed);

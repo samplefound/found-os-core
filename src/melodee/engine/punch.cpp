@@ -111,6 +111,8 @@ void Punch::process(float* l, float* r, unsigned frames) {
         return;
     }
     constexpr float two_pi = 2 * dsp::pi;
+    const bool guarded = runaway_guard_on.load(std::memory_order_relaxed);
+    if (guarded && watch.wants_input()) watch.hear(l, r, frames, dsp::sample_rate());
     for (unsigned f = 0; f < frames; ++f) {
         float dry_l = l[f], dry_r = r[f];
         // Held, it comes in over seam_seconds (a filter or a crusher switched in at once would step); let go, it fades.
@@ -242,6 +244,22 @@ void Punch::process(float* l, float* r, unsigned frames) {
             if (++write >= history) write = 0;
             if (fresh < history) ++fresh;
         }
+    }
+    // The runaway guard (engine/runaway.h): ran away, the block is silence and the punch lets go at once, its
+    // history forgotten (its lines with it); the next press starts it from silence.
+    if (!guarded) return;
+    const auto verdict = watch.check(l, r, frames, dsp::sample_rate(), gain_bound());
+    if (verdict == RunawayWatch::Verdict::Calm) return;
+    clear();
+    if (verdict == RunawayWatch::Verdict::Tripped) runaway_log.note(site, watch.why_now(), uint8_t(kind));
+}
+
+float Punch::gain_bound() const {
+    auto k_of = [&](unsigned n) { return 2 - 1.9f * std::clamp<int>(param[n], 0, 100) / 100.0f; }; // punch_mpc.cpp's resonance
+    switch (kind) {
+    case PunchKind::LpLfo: case PunchKind::HpLfo: return 1 / k_of(0);
+    case PunchKind::BeatRepeat: return param[2] > 0 ? 1 / k_of(2) : 1.0f;
+    default: return 1.0f;
     }
 }
 

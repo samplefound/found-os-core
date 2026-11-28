@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #pragma once
+#include "melodee/engine/runaway.h"
 #include "melodee/model/compressor.h"
 #include <atomic>
 
@@ -26,7 +27,11 @@ public:
     // For the page's picture (screen thread): the loudest the detector heard (dB, In Boost in) and the
     // most it took off since it last asked; both start again.
     void take_activity(float& level_db, float& reduce_db);
+    // Its running state back to silence (the runaway guard's, engine/runaway.h; Found OS 0.8.1, Worn PK).
+    void reset();
 private:
+    void guard(float* left, float* right, unsigned frames); // not a number: silence, reset, noted
+    RunawayWatch watch;
     float envelope(float level);     // the envelope, attack up and release down
     float target(float reduce) const; // the gain for that many dB off (makeup only on the mix itself)
     void colour(float& l, float& r);

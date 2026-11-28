@@ -185,6 +185,10 @@ public:
     void set_overload_guard(bool on) { guard_allowed.store(on, std::memory_order_relaxed); }
     uint32_t guard_steals() const { return guard_stolen.load(std::memory_order_relaxed); }
     uint32_t guard_blocks() const { return guard_eased.load(std::memory_order_relaxed); }
+    // The runaway guard (engine/runaway.h; Found OS 0.8.1, Worn PK): effects reset since the start, and the last one
+    // (RunawayLog's packing), as every host and its print hosts note them.
+    static uint32_t fx_resets() { return runaway_log.resets.load(std::memory_order_acquire); }
+    static uint32_t fx_reset_last() { return runaway_log.last.load(std::memory_order_relaxed); }
     // Tests: every block counted as taking `share` of its time (below 0: as measured).
     void set_guard_test_share(float share) { guard_test.store(share, std::memory_order_relaxed); }
     uint64_t render_parallel_blocks() const { return parallel_blocks.load(std::memory_order_relaxed); }
@@ -259,6 +263,8 @@ public:
 
     // Feedback, any thread.
     bool playing() const { return is_playing.load(std::memory_order_relaxed); }
+    // A track's sampler as the host set it up (Found OS: a keygroup track's is always Poly), for the tests.
+    const SamplerEngine& track_sampler(unsigned t) const { return slots[t % track_count].sampler; }
     uint32_t ticks() const { return tick_count.load(std::memory_order_relaxed); } // clock ticks since Play, 96 a quarter
     // Where a track is in its pattern, in ticks; -1 while it plays none.
     int position_of(unsigned track) const { return positions_now[track % track_count].load(std::memory_order_relaxed); }
@@ -971,6 +977,7 @@ private:
     // never rest (a plug-in has its own gate). Each chain's record is its thread's for the block, like its effects.
     struct ChainRest { uint32_t quiet = 0, stamp = 0; double quarter = 0; float rate = 0; bool asleep = false; char why = 'i'; uint8_t wait = 0; };
     std::array<ChainRest, mix_chain_count> chain_rest {};
+    std::array<std::array<RunawayWatch, max_slots>, mix_chain_count> plugin_watch {}; // the guard on each plug-in slot (runaway.h)
     static constexpr uint32_t rest_after = 2 * DelayPool::half + block;
     static constexpr uint8_t rest_retry = 32; // blocks
     uint32_t chain_stamp(unsigned chain) const { uint32_t sum = 0; for (const auto& e : fx[chain]) sum += e.changes(); return sum; }

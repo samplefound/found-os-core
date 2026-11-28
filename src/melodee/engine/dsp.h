@@ -82,6 +82,14 @@ inline float master_clip(float x) {
     return x < 0 ? -y : y;
 }
 
+// The master's last step before the converter (Found OS 0.8.1, Worn PK): master_clip(), then a hard ceiling just under
+// full scale, and what is not a number (or infinite before the clip) plays as silence. Nothing past +-1.0 reaches
+// the jacks, whatever came before.
+inline float device_sample(float x) {
+    if (!std::isfinite(x)) return 0.0f;
+    return std::clamp(master_clip(x), -0.999f, 0.999f);
+}
+
 // PolyBLEP residual for a discontinuity at phase 0, `dt` the phase step.
 inline float blep(float t, float dt) {
     if (t < dt) { t /= dt; return t + t - t * t - 1.0f; }

@@ -4,6 +4,7 @@
 #include "melodee/engine/dsp.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace melodee {
 namespace {
@@ -61,10 +62,26 @@ void MasterCompressor::take_activity(float& level_db, float& reduce_db) {
     reduce_db = took_most.exchange(0, std::memory_order_relaxed);
 }
 
+void MasterCompressor::reset() {
+    env = 0; low_l = low_r = 0; wobble = 0; gain = 1; step = 0;
+    std::fill(delay_l, delay_l + line, 0.0f); std::fill(delay_r, delay_r + line, 0.0f);
+    at = 0;
+}
+
+// The runaway guard (engine/runaway.h). It holds no loop: loud is only ever what it is given times its own gains.
+// What is not a number would stay in its envelope and gain for good: the block is silence and it starts again.
+void MasterCompressor::guard(float* left, float* right, unsigned frames) {
+    if (!runaway_guard_on.load(std::memory_order_relaxed)) return;
+    const auto verdict = watch.check(left, right, frames, fs(), std::numeric_limits<float>::infinity());
+    if (verdict == RunawayWatch::Verdict::Calm) return;
+    reset();
+    if (verdict == RunawayWatch::Verdict::Tripped) runaway_log.note(runaway_site(RunawayPlace::Compressor, 0), RunawayWatch::Why::NotANumber, 0);
+}
+
 void MasterCompressor::process(float* left, float* right, unsigned frames) {
     if (!s.on) { shown.store(0, std::memory_order_relaxed); return; }
     if (s.sidechain) { // duck() did the dynamics before the master chain; what is left here is Color
-        if (s.color) for (unsigned f = 0; f < frames; ++f) colour(left[f], right[f]);
+        if (s.color) { for (unsigned f = 0; f < frames; ++f) colour(left[f], right[f]); guard(left, right, frames); }
         return;
     }
     float most = 0, loudest = 0;
@@ -85,6 +102,7 @@ void MasterCompressor::process(float* left, float* right, unsigned frames) {
     }
     shown.store(most, std::memory_order_relaxed);
     note(loudest, most);
+    guard(left, right, frames);
 }
 
 void MasterCompressor::duck(const float* key_left, const float* key_right, float* left, float* right, unsigned frames) {
@@ -104,6 +122,7 @@ void MasterCompressor::duck(const float* key_left, const float* key_right, float
     }
     shown.store(most, std::memory_order_relaxed);
     note(loudest, most);
+    guard(left, right, frames);
 }
 
 } // namespace melodee
