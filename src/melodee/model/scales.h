@@ -48,16 +48,17 @@ inline const char* layout_name(PadLayout layout) {
 // Poly, no Transpose, and PAD BANK steps their octave (octave_banks() below); Render is their only chords.
 inline bool render_engine(const Track& track) { return track.engine == EngineKind::Keygroup || track.engine == EngineKind::Plugin; }
 inline bool render_pads(const Track& track) { return track.layout == PadLayout::Render && !track.levels && render_engine(track); }
-// Found OS: the layouts K3 LAYOUT offers, in order: Scale, Chromatic, 16 Levels (a MIDI track's; an instrument has
-// none), Drums (a plug-in or MIDI track), Render last (an instrument). Melodee's Chords and Prog stay in PadLayout so
-// older files load (they open as Scale, found_track_rules()), never offered. The card turns through this list.
-constexpr unsigned layout_choice_most = 5;
+// Found OS: the layouts K3 LAYOUT offers, in order: Scale, Chromatic, 16 Levels and Drums (a MIDI track's; an
+// instrument has neither), Render last (an instrument). So a keygroup and a plug-in track offer the same three: Scale,
+// Chromatic, Render (Worn PK, 2026-11-27, of Drums on a plug-in track: "It doesn't seem necessary and has been removed
+// from Keygroups"). Melodee's Chords and Prog, and Drums on an instrument, stay in PadLayout so older files load (they
+// open as Scale, found_track_rules()), never offered. The card turns through this list.
+constexpr unsigned layout_choice_most = 4;
 inline unsigned layout_choices(const Track& track, std::array<PadLayout, layout_choice_most>& out) {
     unsigned n = 0;
     out[n++] = PadLayout::Scale;
     out[n++] = PadLayout::Chromatic;
-    if (track.engine == EngineKind::Midi) out[n++] = PadLayout::Levels;
-    if (track.engine == EngineKind::Plugin || track.engine == EngineKind::Midi) out[n++] = PadLayout::Drums;
+    if (track.engine == EngineKind::Midi) { out[n++] = PadLayout::Levels; out[n++] = PadLayout::Drums; }
     if (render_engine(track)) out[n++] = PadLayout::Render;
     return n;
 }
@@ -69,8 +70,8 @@ inline unsigned layout_choice(const Track& track) {
     return 0;
 }
 
-// Drums (a plug-in or MIDI track): the pads play as a kit's do, whatever the
-// key, the octave or the transpose: pad 1 of bank A is note 36 and pad n of
+// Drums (a MIDI track; Found OS: no longer a plug-in track's, layout_choices()): the pads play as a kit's do, whatever
+// the key, the octave or the transpose: pad 1 of bank A is note 36 and pad n of
 // the bank in view 36 + 16 * bank + n, the MPC's and Ableton's drum-rack
 // notes (8W8's "Rack 36"). Banks A-D, so every note stays MIDI's (36-99).
 constexpr unsigned drum_banks = 4;
@@ -375,14 +376,15 @@ inline Level levels_of(const Project& project, const Track& track, unsigned pad)
 
 // A track as Found OS plays it, after a file or an older build: Melodee's Chords and Prog layouts as Scale, its
 // one-pad chord off, 16 Levels' Chords type as Scale; an instrument with no 16 Levels (neither the button's nor the
-// layout), on Bank A-H (Track::octave 0..7). Kits keep their 16 Levels.
+// layout) and no Drums (Found OS 0.8.6: a plug-in track saved on Drums opens on Scale, as a keygroup's would), on Bank
+// A-H (Track::octave 0..7). Kits keep their 16 Levels, and MIDI tracks their Drums.
 inline void found_track_rules(Track& track) {
     if (track.layout == PadLayout::Chords || track.layout == PadLayout::Prog) track.layout = PadLayout::Scale;
     track.chord = false;
     if (track.levels_kind == uint8_t(LevelsKind::Chords)) track.levels_kind = uint8_t(LevelsKind::Scale);
     if (!render_engine(track)) return;
     track.levels = false;
-    if (track.layout == PadLayout::Levels) track.layout = PadLayout::Scale;
+    if (track.layout == PadLayout::Levels || track.layout == PadLayout::Drums) track.layout = PadLayout::Scale;
     track.octave = int8_t(std::clamp<int>(track.octave, 0, 7));
 }
 

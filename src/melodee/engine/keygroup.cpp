@@ -130,7 +130,19 @@ void add_layers(const KeygroupInstrument& instrument, int low, int high, bool dr
     // A drum pad's filter, volume and tune are the pad's own (keygroup_pad()); a keygroup's go on its zones.
     double instrument_cents = program_cents, instrument_db = program_db;
     if (!drum) {
-        if (int_at(t, "FilterType").value_or(0) > 0) read.ignored.insert("FilterType");
+        if (int_at(t, "FilterType").value_or(0) > 0) {
+            read.ignored.insert("FilterType");
+            // Found OS: a filter wide open leaves the sound as it is, so INFO names it only when it is not (Worn PK,
+            // 2026-11-27): a low pass under its top (Cutoff 1.0), a high pass over its bottom, any band pass or other
+            // kind, resonance, or an envelope amount.
+            const PadFilter kind = mpc_filter(int_at(t, "FilterType").value_or(0));
+            const double cutoff = number_at(t, "Cutoff").value_or(1.0);
+            const bool low = kind == PadFilter::Lpf2 || kind == PadFilter::Lpf4 || kind == PadFilter::Classic;
+            const bool high = kind == PadFilter::Hpf2 || kind == PadFilter::Hpf4;
+            const bool open = ((low && cutoff >= 1.0) || (high && cutoff <= 0.0)) && number_at(t, "Resonance").value_or(0.0) <= 0.0
+                           && number_at(t, "FilterEnvAmt").value_or(0.0) <= 0.0;
+            if (!open) read.unheard.insert("FILTER");
+        }
         instrument_cents += 100.0 * int_at(t, "TuneCoarse").value_or(0) + int_at(t, "TuneFine").value_or(0);
         if (auto volume = number_at(t, "Volume"); volume && *volume > 0) instrument_db += 40 * std::log10(*volume) + 6;
     }

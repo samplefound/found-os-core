@@ -82,6 +82,7 @@ struct LoadedSample {
     unsigned zones = 0, parts = 0, parts_ready = 0, parts_failed = 0, left = 0;
     uint8_t low_key = 127, high_key = 0;
     std::string ignored;     // what it asked for and is not played, named
+    std::string unheard;     // Found OS: what of that changes its sound, in words (INFO's chips; SfzRead::unheard)
     std::array<uint16_t, 128> map {}; // for each key, the velocities it has (a bit for each 8)
     // Round 3 "instrument C": each zone as Stage draws it, how far each of its files got, its velocity layers and the
     // longest round robin.
@@ -98,6 +99,10 @@ struct LoadedSample {
 SfzRead read_instrument(const std::string& path, std::string* error);
 // Where a zone's file of that instrument is on the card, as the library loads it (any case); empty when missing.
 std::string instrument_zone_file(const std::string& instrument, const std::string& sample);
+// Found OS: an instrument read as Stage and INFO draw it (LoadedSample's shapes, keys, layers, files, what it left out
+// or skips, in words for INFO), each region's zone given its file's part; returns its files in that order. Pure: the
+// library's landing and the instrument check (src/melodee/instrument_check.cpp) both call it.
+std::vector<std::string> instrument_outline(SfzRead& read, LoadedSample& loaded);
 
 // A file Melodee makes from a slot's audio, on the service thread.
 struct SampleJob {

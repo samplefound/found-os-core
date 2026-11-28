@@ -91,13 +91,15 @@ const EngineInfo& engine_info(EngineKind kind) {
     // rack's), so the engine states none here and its Edit page draws the plug-in's. Melodee's synths are plug-ins
     // of this kind (Melodee Poly, PD and Chip, docs/MELODEE.md, Synths).
     static const Sound plugin_sounds[] {{"PLUG-IN", {{{-1, 0}}}}};
-    // B1 the plug-in: its presets (or its face when it has none), its own screen (PANEL, when it draws one), then
-    // its parameters; B2 ARP (Found OS: Melodee's CHORD gone, Render is the only chords); B3 MIX, SENDS, FX (engine_info.h, stage_mix).
+    // Found OS, as a keygroup's (Worn PK, 2026-11-27: "Arp can slide into B3 so you can select between Arp and FX";
+    // asked whether plug-in tracks follow, "yes"): B1 INFO, the plug-in's name, format and maker; B2 the plug-in
+    // itself: its presets (or its face when it has none), its own screen (PANEL, when it draws one), then its
+    // parameters; B3 ARP and FX (Melodee's CHORD gone, Render is the only chords; MIX and SENDS are the mixer's).
     static const StageGroups plugin_stage {{{
+        {{{stage_info}}, 1},
         {{{{"PRESETS", StageKind::PluginSound, StagePicture::PluginSound}, {"PANEL", StageKind::PluginScreen, StagePicture::PluginEdit},
            {"EDIT", StageKind::PluginEdit, StagePicture::PluginEdit}}}, 3},
-        {{{stage_arp}}, 1},
-        {{{stage_mix, stage_sends, stage_fx}}, 3},
+        {{{stage_arp, stage_fx}}, 2},
     }}};
     // Its parameters are PRESETS' three performance knobs (engine/macros.h): each slot's value, whose card, range
     // and lane name follow the slot's kind (macro_param()), then each slot's kind (0: the slot's default).
@@ -149,13 +151,15 @@ const StageGroups& stage_groups(EngineKind kind) {
         {{{stage_arp}}, 1},
         {{{{"EDIT", K::OpenEdit, P::Bars}}}, 1},
     }}};
-    // A keygroup, on its one sound: B1 the sound (TRIM, or ZONES on an instrument), its tune, envelopes and filter;
-    // B2 how it plays (one shot or held; Found OS: always Poly), the arp; B3 the track's mix, sends and effects.
+    // A keygroup, on its one sound. Found OS (Worn PK, 2026-11-27: "remove Zones/Trim and keep the other options ...
+    // change Play to Info ... Info is left and the 4 options are centered. Arp can slide into B3 so you can select
+    // between Arp and FX"): B1 INFO, what the instrument is, read only; B2 its tune, envelopes and filter, the
+    // whole instrument's; B3 the arp and the track's effects. No ZONES (zone trims a project saved still play) and
+    // no PLAY (its OFFSET, Note On, reverse and loop went with it); MIX and SENDS are the mixer's.
     static const StageGroups keygroup {{{
-        {{{{"TRIM", K::Trim, P::Wave}, {"TUNE", K::Tune, P::Wave}, {"AMP ENV", K::AmpEnv, P::Wave}, {"FILTER", K::Filter, P::Wave},
-           {"FILT ENV", K::FiltEnv, P::Wave}}}, 5},
-        {{{{"PLAY", K::Play, P::Wave}, stage_arp}}, 2},
-        {{{stage_mix, stage_sends, stage_fx}}, 3},
+        {{{stage_info}}, 1},
+        {{{{"TUNE", K::Tune, P::Wave}, {"AMP ENV", K::AmpEnv, P::Wave}, {"FILTER", K::Filter, P::Wave}, {"FILT ENV", K::FiltEnv, P::Wave}}}, 4},
+        {{{stage_arp, stage_fx}}, 2},
     }}};
     // An empty track: what it becomes.
     static const StageGroups empty {{{

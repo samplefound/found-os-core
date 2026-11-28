@@ -38,6 +38,14 @@
 // swing of its own (an auto-pan, a slow tremolo) rises for half its cycle at most: 5 s for Melodee's slowest auto-pan,
 // under 30 s for any cycle up to a minute. A climb from far below has been rising all the way up, so it is caught
 // within a second or so of passing -50 dBFS. Strips and the master compressor hold no loop and are left out.
+//
+// Instruments (Found OS 0.8.6, Worn PK, 2026-11-27: "Yes, guard them"): a PLUGIN track's plug-in is watched too, the
+// moment it renders (engine/plugin_engine.h), by the same rules, and reset (all sound off) when it trips. It has no
+// input, so for Growing a quiet input means nothing playing into it: no key down at it (a pad, a keyboard, the
+// sequencer, the arp, Note Repeat, Render: every note reaches it through the track's engine), no note struck in the
+// second, and no sustain pedal held. A second with any of those is not measured, so a swell under a held key is music
+// however long it climbs; with every key up, a release tail falls and is never rising, and a climb that keeps going
+// for the rule's length (30 s at 0.1 dB a second) is a runaway. Loud and not a number hold whatever is playing.
 // Cost: a pass over the block after the effect (NEON, four samples at a time); before it, a pass over the input only
 // until the input's first loud block in each second (one block in 345 while music plays) or while what came out was
 // over full scale; and the output's energy only while its second is still measured.
@@ -45,8 +53,9 @@ namespace melodee {
 
 // Where an effect runs, for the notice. Chain: chain * max_slots + slot (model/project.h numbers the chains); Pad:
 // (track * sampler_pads + pad) * pad_slots + slot; Macro: track * 3 + slot; Punch: 0 the held one, 1-4 the live
-// slots, 5-8 the kept ones; Strip: the strip's number (model/project.h strip numbers).
-enum class RunawayPlace : uint8_t { None, Chain, Pad, Knob, KnobIn, Macro, Punch, Flex, Strip, Compressor };
+// slots, 5-8 the kept ones; Strip: the strip's number (model/project.h strip numbers); Instrument: the track (Found OS
+// 0.8.6: its plug-in instrument, engine/plugin_engine.h).
+enum class RunawayPlace : uint8_t { None, Chain, Pad, Knob, KnobIn, Macro, Punch, Flex, Strip, Compressor, Instrument };
 constexpr uint32_t runaway_site(RunawayPlace place, unsigned index) { return uint32_t(place) << 16 | (index & 0xffffu); }
 constexpr RunawayPlace runaway_place(uint32_t site) { return RunawayPlace(site >> 16 & 15); }
 constexpr unsigned runaway_index(uint32_t site) { return site & 0xffffu; }
@@ -111,6 +120,9 @@ public:
     // Before the effect runs: what it is given, while it matters (what came out last was over full scale, or this
     // second's input has been quiet so far).
     bool wants_input() const { return hot || heard > 0 || open; }
+    // An instrument's instead of hear() (Found OS 0.8.6, above): before each block, whether anything plays into it. A
+    // second with something playing at any time in it is not measured for Growing.
+    void hear_notes(bool playing) { if (playing) open = false; }
     void hear(const float* l, const float* r, unsigned frames, float rate) {
         const float most = block_peak(l, r, frames);
         if (open) { if (most < quiet_input) in_most = std::max(in_most, most); else open = false; } // a NaN closes it too

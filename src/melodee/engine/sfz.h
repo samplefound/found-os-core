@@ -34,6 +34,9 @@ struct SfzRead {
     std::vector<SfzRegion> regions;
     int16_t switch_low = -1, switch_high = -1, switch_default = -1; // keyswitches (sw_lokey, sw_hikey, sw_default)
     std::set<std::string> ignored; // opcodes asked for and not played
+    // Found OS: of those, the ones the reader can tell would change the sound, in words (an MPC keygroup's filter
+    // when it is not wide open: "FILTER"). INFO names these; the rest it names from `ignored`.
+    std::set<std::string> unheard;
     unsigned left = 0;             // regions left out
     std::set<std::string> left_by; // the opcodes that kept them from a press
     SfzEnvelope envelope;

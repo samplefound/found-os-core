@@ -870,7 +870,8 @@ struct Runaway final : PluginRunner {
 
 // Through the host, where effects run. A plug-in on track 1's chain that runs away: reset within 100 ms of going over
 // +12 dBFS, named, and the jacks at full scale for no longer than that, once. A sample that is not a number from track
-// 1's instrument into its chain's Echo, and from a kit pad's sample into its own chain's Echo: silenced there, named.
+// 1's instrument (Found OS 0.8.6: caught at the instrument, before its chain's Echo), and from a kit pad's sample into
+// its own chain's Echo: silenced there, named.
 void guard_host() {
     std::vector<int32_t> out(2 * block);
     auto peak_of = [&] { int64_t most = 0; for (auto v : out) most = std::max<int64_t>(most, std::llabs(int64_t(v))); return double(most) / 2147483648.0; };
@@ -915,7 +916,9 @@ void guard_host() {
         CHECK(finite && heard_after);
         CHECK(EngineHost::fx_resets() == before + 1);
         const uint32_t last = EngineHost::fx_reset_last();
-        CHECK(RunawayLog::site_of(last) == runaway_site(RunawayPlace::Chain, 0) && RunawayLog::kind_of(last) == uint8_t(EffectKind::Echo));
+        // Found OS 0.8.6: the instrument is watched itself now, so it is caught there, before its chain's Echo hears it
+        // (an Echo holding a sample that is not a number is the kit pad's case below, and guard_effect()'s).
+        CHECK(RunawayLog::site_of(last) == runaway_site(RunawayPlace::Instrument, 0));
         CHECK(RunawayLog::not_a_number(last));
     }
     {
@@ -990,6 +993,168 @@ void guard_growing_host() {
         CHECK(RunawayLog::site_of(last) == runaway_site(RunawayPlace::Chain, 0) && RunawayLog::kind_of(last) == uint8_t(EffectKind::Plugin));
         CHECK(RunawayLog::why_of(last) == RunawayWatch::Why::Growing);
         CHECK(loudest < 0.01); // under -40 dBFS at the jacks all the while
+    }
+}
+
+// Found OS 0.8.6 (Worn PK, 2026-11-27: "Yes, guard them"): a PLUGIN track's instrument watched the moment it renders
+// (engine/plugin_engine.h). The stand-ins here are plug-ins of the test's own (Melodee Poly cannot be loaded in this
+// rig: the core has no plug-in host); each hears the notes the track's engine sends it, as a plug-in does.
+//
+// A synth whose sound climbs on its own at `db_per_s` from -80 dBFS, keys or no keys, as a runaway voice or feedback
+// would; reset, it starts again from `start`. With `odd_after` it gives a sample that is not a number in that block.
+struct SwellSynth final : PluginRunner {
+    double db = -80, start = -80, db_per_s = 0.1, seconds = 0;
+    double crossed = -1, reset_at = -1;
+    int odd_after = -1;
+    unsigned blocks = 0, resets = 0;
+    void midi(uint8_t, uint8_t, uint8_t) override {}
+    void silence() override {}
+    void reset() override { ++resets; if (reset_at < 0) reset_at = seconds; db = start; }
+    void render(float* left, float* right, unsigned frames) override {
+        const double a = std::pow(10.0, db / 20);
+        for (unsigned f = 0; f < frames; ++f) {
+            const float x = float(a * std::sin(2 * M_PI * 220 * (seconds + double(f) / rate)));
+            left[f] += x; right[f] += x;
+        }
+        if (int(blocks++) == odd_after) left[frames / 2] = nan_;
+        if (crossed < 0 && a > RunawayWatch::growing_floor) crossed = seconds;
+        db += db_per_s * frames / rate;
+        seconds += double(frames) / rate;
+    }
+};
+// A synth that plays its notes as a synth does: while a key is down it rises toward `held_db` with an attack time
+// constant of `attack` seconds (a long one is a swell), and once every key is up it falls with `release`.
+struct NoteSynth final : PluginRunner {
+    double attack = 0.01, release = 1, held_db = -12;
+    double level = 0, seconds = 0;
+    unsigned down = 0, resets = 0;
+    void midi(uint8_t status, uint8_t key, uint8_t velocity) override {
+        (void)key;
+        if ((status & 0xf0) == 0x90 && velocity) ++down;
+        else if (((status & 0xf0) == 0x80 || (status & 0xf0) == 0x90) && down) --down;
+    }
+    void silence() override { down = 0; }
+    void reset() override { ++resets; level = 0; }
+    void render(float* left, float* right, unsigned frames) override {
+        const double target = down ? std::pow(10.0, held_db / 20) : 0.0, tau = down ? attack : release;
+        const double k = 1 - std::exp(-1.0 / (tau * rate));
+        for (unsigned f = 0; f < frames; ++f) {
+            level += (target - level) * k;
+            const float x = float(level * std::sin(2 * M_PI * 330 * (seconds + double(f) / rate)));
+            left[f] += x; right[f] += x;
+        }
+        seconds += double(frames) / rate;
+    }
+};
+
+// Through the host: track 1 a PLUGIN track playing `synth` (entry 3), nothing on its chain; `first`: its patterns.
+struct InstrumentRig {
+    std::unique_ptr<Project> project = std::make_unique<Project>();
+    std::unique_ptr<PatternBank> bank = std::make_unique<PatternBank>();
+    std::unique_ptr<EngineHost> host = std::make_unique<EngineHost>();
+};
+std::unique_ptr<InstrumentRig> instrument_rig(PluginRunner& synth, std::function<void(PatternBank&)> first = nullptr) {
+    auto rig = std::make_unique<InstrumentRig>();
+    rig->project->tracks[0].engine = EngineKind::Plugin;
+    rig->project->tracks[0].plugin = 3;
+    if (first) first(*rig->bank);
+    rig->host->load(*rig->project, *rig->bank);
+    CHECK(rig->host->offer_plugin(3, &synth));
+    return rig;
+}
+void guard_instrument() {
+    std::vector<int32_t> out(2 * block);
+    auto loudest = [&] { double most = 0; for (auto v : out) most = std::max(most, std::fabs(double(v) / 2147483648.0)); return most; };
+    const uint16_t key = 60;
+    { // Not a number from the instrument while a key is held: that block silence, the plug-in reset, named the track's.
+        SwellSynth odd; odd.db = odd.start = -20; odd.db_per_s = 0; odd.odd_after = 100;
+        auto rig = instrument_rig(odd);
+        auto& host = rig->host;
+        const uint32_t before = EngineHost::fx_resets();
+        host->send({Command::Type::NoteOn, 0, 0, key, 100});
+        bool finite = true, heard_after = false;
+        for (unsigned b = 0; b < 400; ++b) {
+            host->render(out.data(), block, 1);
+            finite &= loudest() < 1.0;
+            if (b > 150) heard_after |= loudest() > 0.01;
+        }
+        std::printf("INSTRUMENT not a number: resets %u, notes %u\n", odd.resets, EngineHost::fx_resets() - before);
+        CHECK(finite && heard_after && odd.resets >= 1);
+        CHECK(EngineHost::fx_resets() == before + 1);
+        const uint32_t last = EngineHost::fx_reset_last();
+        CHECK(RunawayLog::site_of(last) == runaway_site(RunawayPlace::Instrument, 0) && RunawayLog::not_a_number(last));
+    }
+    // A climb of 0.1 dB a second from -80 dBFS: with no key held, reset soon after passing -50 dBFS (Growing).
+    {
+        SwellSynth climb;
+        auto rig = instrument_rig(climb);
+        auto& host = rig->host;
+        const uint32_t before = EngineHost::fx_resets();
+        for (unsigned b = 0; b < 400u * rate / block && climb.reset_at < 0; ++b) host->render(out.data(), block, 1);
+        const double took = climb.reset_at - climb.crossed;
+        std::printf("INSTRUMENT climb 0.1 dB/s, no key held: reset %.2f s after passing -50 dBFS\n", took);
+        CHECK(climb.crossed >= 0 && climb.reset_at > climb.crossed && took <= 5.0);
+        CHECK(EngineHost::fx_resets() == before + 1);
+        const uint32_t last = EngineHost::fx_reset_last();
+        CHECK(RunawayLog::site_of(last) == runaway_site(RunawayPlace::Instrument, 0) && RunawayLog::why_of(last) == RunawayWatch::Why::Growing);
+    }
+    // The same climb with a key held all the while: a swell, never reset, for 60 s past -50 dBFS (6 dB on). Let go,
+    // still climbing with every key up: reset once it has climbed for Growing's 30 s with nothing playing.
+    {
+        SwellSynth swell;
+        auto rig = instrument_rig(swell);
+        auto& host = rig->host;
+        const uint32_t before = EngineHost::fx_resets();
+        host->send({Command::Type::NoteOn, 0, 0, key, 100});
+        while (swell.reset_at < 0 && (swell.crossed < 0 || swell.seconds < swell.crossed + 60) && swell.seconds < 600) host->render(out.data(), block, 1);
+        std::printf("INSTRUMENT climb 0.1 dB/s, a key held: %s at %.1f s, %.1f s past -50 dBFS, now %.1f dBFS\n",
+                    swell.reset_at < 0 ? "not reset" : "RESET", swell.seconds, swell.seconds - swell.crossed, swell.db);
+        CHECK(swell.crossed >= 0 && swell.reset_at < 0 && EngineHost::fx_resets() == before);
+        const double up = swell.seconds;
+        host->send({Command::Type::NoteOff, 0, 0, key, 0});
+        for (unsigned n = 0; n < 60u * rate / block && swell.reset_at < 0; ++n) host->render(out.data(), block, 1);
+        std::printf("INSTRUMENT the key let go, still climbing: reset %.1f s later\n", swell.reset_at - up);
+        CHECK(swell.reset_at > up && swell.reset_at - up <= 33.0 && EngineHost::fx_resets() == before + 1);
+    }
+    // The same climb with the sequencer playing it short notes, one a beat, keys up most of the time: never reset.
+    {
+        SwellSynth played;
+        auto rig = instrument_rig(played, [&](PatternBank& bank) {
+            auto& q = bank.at[0][0];
+            for (unsigned s = 0; s < 16; s += 4) { Step step; step.notes[0] = {uint8_t(key), 100}; q.set_step(s, step); }
+        });
+        auto& host = rig->host;
+        const uint32_t before = EngineHost::fx_resets();
+        host->send({Command::Type::Play});
+        while ((played.crossed < 0 || played.seconds < played.crossed + 60) && played.seconds < 600) host->render(out.data(), block, 1);
+        std::printf("INSTRUMENT climb 0.1 dB/s under the sequencer's notes: %s, %.1f s past -50 dBFS\n", played.resets ? "RESET" : "not reset", played.seconds - played.crossed);
+        CHECK(played.resets == 0 && EngineHost::fx_resets() == before);
+    }
+    // Notes as a synth plays them: a short note's release tail (0.5, 3 and 10 s), and a swell held for a minute (a
+    // 20 s attack) and let go into a 10 s release: never reset.
+    for (const auto& shape : std::vector<std::array<double, 3>> {{0.01, 0.5, 2}, {0.01, 3, 2}, {0.05, 10, 4}, {20, 10, 60}}) {
+        NoteSynth synth; synth.attack = shape[0]; synth.release = shape[1];
+        auto rig = instrument_rig(synth);
+        auto& host = rig->host;
+        const uint32_t before = EngineHost::fx_resets();
+        host->send({Command::Type::NoteOn, 0, 0, key, 100});
+        for (unsigned b = 0; b < unsigned(shape[2] * rate / block); ++b) host->render(out.data(), block, 1);
+        host->send({Command::Type::NoteOff, 0, 0, key, 0});
+        for (unsigned b = 0; b < 90u * rate / block; ++b) host->render(out.data(), block, 1);
+        CHECK(synth.resets == 0 && EngineHost::fx_resets() == before);
+        if (synth.resets) std::printf("INSTRUMENT a note (attack %.2f s, release %.1f s, held %.0f s) was reset\n", shape[0], shape[1], shape[2]);
+    }
+    // Loud: a full-scale hit that climbs past +12 dBFS for 50 ms is reset even with a key held.
+    {
+        SwellSynth loud; loud.db = 6; loud.db_per_s = 200; // +6 dBFS and up 200 dB a second: +12 within 30 ms
+        auto rig = instrument_rig(loud);
+        auto& host = rig->host;
+        const uint32_t before = EngineHost::fx_resets();
+        host->send({Command::Type::NoteOn, 0, 0, key, 100});
+        for (unsigned b = 0; b < rate / block && loud.reset_at < 0; ++b) host->render(out.data(), block, 1);
+        std::printf("INSTRUMENT loud with a key held: reset at %.3f s\n", loud.reset_at);
+        CHECK(loud.reset_at > 0 && loud.reset_at < 0.2 && EngineHost::fx_resets() == before + 1);
+        CHECK(RunawayLog::why_of(EngineHost::fx_reset_last()) == RunawayWatch::Why::Loud);
     }
 }
 
@@ -1087,6 +1252,7 @@ int main(int argc, char** argv) {
     guard_host();
     guard_growing();
     guard_growing_host();
+    guard_instrument();
     guard_buses();
     ceiling();
     std::printf("RUNAWAY_GUARD failed=%u\n", guard_failed);

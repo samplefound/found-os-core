@@ -80,6 +80,9 @@ enum class StageKind : uint8_t {
     // fade out and reverse; WARP how it follows the tempo), and what it records (INPUT: source, monitor, gain).
     Clip, Fades, Warp, AudioInput,
     PluginScreen,      // a PLUGIN track's own screen, drawn by the plug-in (PANEL); passed over when it has none
+    // Found OS (Worn PK, 2026-11-27): an instrument's B1, read only. A keygroup's: its name, layers, files, format,
+    // folder, the keys it covers and where it was sampled; a plug-in's: its name, format and maker. Push swaps it.
+    Info,
 };
 // What the picture over the knobs draws.
 enum class StagePicture : uint8_t {
@@ -94,6 +97,7 @@ enum class StagePicture : uint8_t {
     Colours,   // a kit's bank as its pads sit, each in its colour, the last pad outlined
     Region,    // freeze plan F3: an audio track's pattern's take in its bars, its fades
     Input,     // freeze plan F3: an audio track's pattern as it will record (or records), and the input's level
+    Info,      // Found OS: INFO, what the instrument is (pages/instrument_map.cpp instrument_info, stage_page.cpp)
 };
 struct StagePage {
     const char* key = ""; // as the soft key names it: "AMP ENV"
@@ -145,13 +149,14 @@ const EngineInfo& engine_info(EngineKind kind);
 // Stage's pages for an engine (None: the empty track's chooser).
 const StageGroups& stage_groups(EngineKind kind);
 // Stage's shared pages. Every track gives B1-B3 the same jobs: B1 the
-// source (a kit's sample, a plug-in, a MIDI device), B2 how it plays (a kit's
-// play pages, ARP; Found OS: no CHORD), B3 where it goes (MIX, SENDS, then a kit's
-// filters or a plug-in's FX).
+// source (a kit's sample, a MIDI device; Found OS: an instrument's INFO), B2 how it plays (a kit's
+// play pages, ARP on a MIDI track; Found OS: an instrument's sound pages, no CHORD), B3 where it goes (MIX, SENDS,
+// then a kit's filters; Found OS: an instrument's ARP and FX).
 constexpr StagePage stage_mix {"MIX", StageKind::Mix, StagePicture::Mix};
 constexpr StagePage stage_sends {"SENDS", StageKind::Sends, StagePicture::Sends};
 constexpr StagePage stage_arp {"ARP", StageKind::Arp, StagePicture::Arp};
 constexpr StagePage stage_fx {"FX", StageKind::Fx, StagePicture::Fx};
+constexpr StagePage stage_info {"INFO", StageKind::Info, StagePicture::Info};
 // Edit's pages for an engine: its own, then the mod matrix, which every
 // engine shares ("a page like any other").
 unsigned edit_page_count(const EngineInfo& info);
