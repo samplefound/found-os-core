@@ -18,8 +18,8 @@ void starting_project(Project& project, PatternBank& patterns);
 
 // Load Kit: the track of `from` whose kit is taken (the first kit with a sample on a pad), -1 none.
 int kit_track(const Project& from);
-// That kit onto `into`, which becomes a kit track with its pads, their effects and the kit's own values
-// (its filter, Follow, Cloud); its patterns, mix and track chain are its own still. `slot_for` gives this
+// That kit onto `into`, which becomes a kit track with its pads, their effects, the kit's own values (its filter,
+// Follow, Cloud) and its pad note map (Found OS 0.9); its patterns, mix, track chain and layout are its own still. `slot_for` gives this
 // project's sample slot for a file (-1: none free, the pad stays empty).
 struct KitImport { unsigned pads = 0, missing = 0, replaced = 0; };
 KitImport import_kit(const Project& from, unsigned track, Track& into, const std::function<int(const SampleRef&)>& slot_for);

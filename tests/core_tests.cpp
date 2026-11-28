@@ -9856,9 +9856,528 @@ void channel_strip_sound() {
     dsp::device_rate = rate_was;
 }
 
+// Found OS 0.9 (Worn PK, 2026-11-28): the Generate layout's model. Its place in PadLayout (on the end, so a file's
+// number keeps its meaning), the layouts each engine offers, a kit's pad note map and its lowest-pad rule, and
+// GenerateSettings at a new Generate's.
+void generate_layout_model() {
+    CHECK(unsigned(PadLayout::Render) == 6 && unsigned(PadLayout::Generate) == 7 && unsigned(PadLayout::Count) == 8);
+    CHECK(std::string(layout_name(PadLayout::Generate)) == "Generate" && std::string(layout_name(PadLayout::Render)) == "Render");
+    auto choices = [](EngineKind kind) {
+        Track t;
+        if (kind != EngineKind::None) load_sound(t, kind, 0);
+        t.engine = kind;
+        std::array<PadLayout, layout_choice_most> list {};
+        const unsigned n = layout_choices(t, list);
+        return std::vector<PadLayout>(list.begin(), list.begin() + n);
+    };
+    using L = PadLayout;
+    CHECK((choices(EngineKind::Sampler) == std::vector<L> {L::Scale, L::Generate}));
+    CHECK((choices(EngineKind::Keygroup) == std::vector<L> {L::Scale, L::Chromatic, L::Render}));
+    CHECK((choices(EngineKind::Plugin) == std::vector<L> {L::Scale, L::Chromatic, L::Render}));
+    CHECK((choices(EngineKind::Midi) == std::vector<L> {L::Scale, L::Chromatic, L::Levels, L::Drums}));
+    CHECK((choices(EngineKind::None) == std::vector<L> {L::Scale, L::Chromatic}));
+    CHECK((choices(EngineKind::Audio) == std::vector<L> {L::Scale, L::Chromatic}));
+    Track kit;
+    load_sound(kit, EngineKind::Sampler, 0);
+    kit.layout = L::Generate;
+    CHECK(generate_pads(kit) && layout_choice(kit) == 1 && !render_pads(kit));
+    kit.levels = true; CHECK(generate_pads(kit)); kit.levels = false; // 16 Levels by hand, Generate on the bar
+    found_track_rules(kit);
+    CHECK(kit.layout == L::Generate); // a kit keeps it
+    for (auto kind : {EngineKind::Keygroup, EngineKind::Plugin, EngineKind::Midi, EngineKind::None}) {
+        Track other;
+        if (kind != EngineKind::None) load_sound(other, kind, 0);
+        other.layout = L::Generate;
+        CHECK(!generate_pads(other));
+        found_track_rules(other);
+        CHECK(other.layout == L::Scale); // only a kit plays Generate
+    }
+    // Akai's chromatic map: A01 on 36, round past 127, as hhdpkits.py chromatic() gives it for 1-based pads.
+    const PadNotes chromatic = chromatic_pad_notes();
+    for (unsigned p = 0; p < sampler_pads; ++p) CHECK(chromatic[p] == ((p + 1) + 35) % 128);
+    CHECK(chromatic[0] == 36 && chromatic[91] == 127 && chromatic[92] == 0 && chromatic[127] == 35);
+    CHECK(Track {}.pad_notes == chromatic && kit.pad_notes == chromatic);
+    // A fitted map: note 40 on A03 and on B16 too (the lowest pad plays it), so B16's own note (67) is on no pad.
+    PadNotes fitted = chromatic;
+    fitted[2] = 40; fitted[4] = 38; fitted[31] = 40;
+    CHECK(pad_of_note(fitted, 40) == 2 && pad_of_note(fitted, 38) == 4 && pad_of_note(fitted, 67) == -1);
+    CHECK(pad_of_note(fitted, 36) == 0 && pad_of_note(fitted, 0) == 92 && pad_of_note(fitted, -1) == -1 && pad_of_note(fitted, 200) == -1);
+    std::array<int16_t, 128> by_note {};
+    note_pads(fitted, by_note);
+    for (int n = 0; n < 128; ++n) CHECK(by_note[size_t(n)] == pad_of_note(fitted, n));
+    // A new Generate's settings: groove 1 (0), Mechanical (0), every drum on its Original take, As played, unmuted,
+    // nothing printed; and the program map's reading held to a kit's (engine/keygroup.h kit_pad_notes()).
+    const GenerateSettings g;
+    CHECK(g.groove == 0 && g.stop == 0 && g.printed.none());
+    for (unsigned d = 0; d < GenerateSettings::drums; ++d) CHECK(g.take[d] == 0 && g.dens[d] == 3 && !g.mute[d]);
+    GenerateSettings h = g;
+    CHECK(h == g);
+    h.printed.set(5); CHECK(h != g); h.printed.reset();
+    h.mute[3] = true; CHECK(h != g);
+    CHECK(kit_pad_notes({}) == chromatic);
+    const PadNotes read = kit_pad_notes({{0, 40}, {4, 36}, {2, -3}, {3, 300}, {128, 5}, {-1, 5}});
+    PadNotes want = chromatic;
+    want[0] = 40; want[4] = 36; want[2] = 0; want[3] = 127; // held to 0..127; pads past the kit's 128 left out
+    CHECK(read == want);
+    std::puts("generate layout ok");
+}
+
+// Found OS 0.9: GNRT (a kit's Generate settings) and PNOT (its pad note map) beside RNDR: written only where a track's
+// differ from a new one's, versioned, every field held to its range on reading, a bad record dropped (the file still
+// opens), fields a later build adds left for it; an older build passes both over as any unknown section. WHOLE KIT
+// takes a kit's map; a bank of it leaves the map as it was.
+void generate_files() {
+    auto count = [](const std::vector<uint8_t>& bytes, const char* tag) {
+        unsigned n = 0;
+        for (size_t k = 0; k + 4 <= bytes.size(); ++k) n += std::memcmp(bytes.data() + k, tag, 4) == 0;
+        return n;
+    };
+    auto find = [](const std::vector<uint8_t>& bytes, const char* tag) {
+        for (size_t k = 8; k + 4 <= bytes.size(); ++k) if (!std::memcmp(bytes.data() + k, tag, 4)) return k;
+        CHECK(false);
+        return size_t(0);
+    };
+    auto bank = std::make_unique<PatternBank>();
+    {
+        auto fresh = std::make_unique<Project>();
+        load_sound(fresh->tracks[0], EngineKind::Sampler, 0);
+        fresh->tracks[0].layout = PadLayout::Generate;
+        const auto bytes = save_project(*fresh, *bank);
+        CHECK(count(bytes, "GNRT") == 0 && count(bytes, "PNOT") == 0); // a new Generate's, Akai's map: nothing written
+        auto back = std::make_unique<Project>();
+        CHECK(load_project(bytes, *back, *bank).empty() && back->tracks[0].layout == PadLayout::Generate);
+    }
+    auto project = std::make_unique<Project>();
+    load_sound(project->tracks[0], EngineKind::Sampler, 0);
+    load_sound(project->tracks[2], EngineKind::Sampler, 0);
+    auto& kit = project->tracks[0];
+    kit.layout = PadLayout::Generate;
+    auto& g = kit.generate;
+    g.groove = 43; g.stop = 2; g.take = {4, 2, 7, 0}; g.dens = {3, 5, 1, 6}; g.mute = {false, true, false, false};
+    g.printed.set(0); g.printed.set(9); g.printed.set(127);
+    kit.pad_notes[0] = 40; kit.pad_notes[4] = 36; kit.pad_notes[127] = 41; // a fitted map's moves
+    project->tracks[2].pad_notes[5] = 99;                                   // a second kit, its map alone
+    const GenerateSettings kept = g;
+    const PadNotes kept_map = kit.pad_notes;
+    auto bytes = save_project(*project, *bank);
+    CHECK(count(bytes, "GNRT") == 1 && count(bytes, "PNOT") == 2);
+    auto back = std::make_unique<Project>();
+    CHECK(load_project(bytes, *back, *bank).empty());
+    CHECK(back->tracks[0].generate == kept && back->tracks[0].pad_notes == kept_map && back->tracks[0].layout == PadLayout::Generate);
+    CHECK(back->tracks[2].generate == GenerateSettings {} && back->tracks[2].pad_notes[5] == 99 && back->tracks[2].pad_notes[6] == 42);
+    CHECK(back->tracks[1].pad_notes == chromatic_pad_notes());
+    // Every field held to its range: a groove past 99, Feel past Drunk, a take past 20, a density past Busiest, a note
+    // past 127 (GNRT: t, version, groove, stop, 4 takes, 4 densities, mutes, 16 + 16 printed; PNOT: t, version, 128, notes).
+    {
+        auto wild = bytes;
+        const size_t gn = find(wild, "GNRT") + 8, pn = find(wild, "PNOT") + 8;
+        wild[gn + 2] = 250; wild[gn + 3] = 9; wild[gn + 4] = 30; wild[gn + 8] = 200; wild[gn + 12] = 0xff;
+        wild[pn + 3] = 200;
+        auto w = std::make_unique<Project>();
+        CHECK(load_project(wild, *w, *bank).empty());
+        const auto& wg = w->tracks[0].generate;
+        CHECK(wg.groove == 99 && wg.stop == 4 && wg.take[0] == 20 && wg.dens[0] == 6 && wg.mute[0] && wg.mute[3]);
+        CHECK(w->tracks[0].pad_notes[0] == 127);
+    }
+    // A record of version 0, or one that ends short (its section cut after the groove), is dropped; the file opens.
+    {
+        auto v0 = bytes;
+        v0[find(v0, "GNRT") + 9] = 0; v0[find(v0, "PNOT") + 9] = 0;
+        auto w = std::make_unique<Project>();
+        CHECK(load_project(v0, *w, *bank).empty() && w->tracks[0].generate == GenerateSettings {} && w->tracks[0].pad_notes == chromatic_pad_notes());
+        CHECK(w->tracks[2].pad_notes[5] == 99); // the other kit's map is its own record
+        auto shortened = bytes;
+        const size_t at = find(shortened, "GNRT");
+        const uint32_t was = uint32_t(shortened[at + 4]) | uint32_t(shortened[at + 5]) << 8;
+        shortened[at + 4] = 3; shortened[at + 5] = 0; // t, version, groove
+        shortened.erase(shortened.begin() + long(at + 8 + 3), shortened.begin() + long(at + 8 + was));
+        w = std::make_unique<Project>();
+        CHECK(load_project(shortened, *w, *bank).empty() && w->tracks[0].generate == GenerateSettings {} && w->tracks[0].pad_notes == kept_map);
+    }
+    // A later build's fields after these (a byte more in each record) are left for it; these still read.
+    {
+        auto later = bytes;
+        for (const char* tag : {"GNRT", "PNOT"}) {
+            const size_t at = find(later, tag);
+            const uint32_t n = uint32_t(later[at + 4]) | uint32_t(later[at + 5]) << 8;
+            later[at + 4] = uint8_t(n + 1); later[at + 5] = uint8_t((n + 1) >> 8);
+            later.insert(later.begin() + long(at + 8 + n), uint8_t(7));
+        }
+        auto w = std::make_unique<Project>();
+        CHECK(load_project(later, *w, *bank).empty() && w->tracks[0].generate == kept && w->tracks[0].pad_notes == kept_map);
+    }
+    // An older build: GNRT and PNOT are sections it does not know, passed over (load_project()'s chain), so the file
+    // opens with the kit as it was before them and everything else as saved. Here the tags are made unknown ones.
+    {
+        auto older = bytes;
+        for (size_t k = 8; k + 4 <= older.size(); ++k)
+            if (!std::memcmp(older.data() + k, "GNRT", 4) || !std::memcmp(older.data() + k, "PNOT", 4)) older[k + 3] = 'Z';
+        auto w = std::make_unique<Project>();
+        CHECK(load_project(older, *w, *bank).empty());
+        CHECK(w->tracks[0].generate == GenerateSettings {} && w->tracks[0].pad_notes == chromatic_pad_notes() && w->tracks[2].pad_notes == chromatic_pad_notes());
+        CHECK(w->tracks[0].engine == EngineKind::Sampler && w->tracks[0].layout == PadLayout::Generate && w->tracks[2].engine == EngineKind::Sampler);
+    }
+    // A whole track's copy (undo, track copy, swap: Track by value) carries both; WHOLE KIT takes the kit's map, a bank of
+    // the kit leaves the map as it was.
+    {
+        Track copy = back->tracks[0];
+        CHECK(copy.generate == kept && copy.pad_notes == kept_map);
+        auto other = std::make_unique<Project>();
+        load_sound(other->tracks[1], EngineKind::Sampler, 0);
+        std::snprintf(other->samples.edit(0).path, sizeof(SampleRef::path), "/media/card/Samples/Kick.wav");
+        other->tracks[1].pads[0].sample = 0;
+        other->tracks[1].pad_notes[0] = 44;
+        auto slot_for = [](const SampleRef&) { return 3; };
+        Track whole;
+        load_sound(whole, EngineKind::Sampler, 0);
+        whole.generate.groove = 9;
+        import_kit(*other, 1, whole, slot_for);
+        CHECK(whole.pad_notes == other->tracks[1].pad_notes && whole.pad_notes[0] == 44 && whole.generate.groove == 9); // the track's Generate stays its own
+        Track banked;
+        load_sound(banked, EngineKind::Sampler, 0);
+        banked.pad_notes[1] = 50;
+        const PadNotes before = banked.pad_notes;
+        import_kit_bank(*other, 1, 0, 0, banked, slot_for);
+        CHECK(banked.pads[0].used() && banked.pad_notes == before);
+        BankFile file = bank_of(*other, 1, 0, "A");
+        Track filed;
+        load_sound(filed, EngineKind::Sampler, 0);
+        filed.pad_notes[1] = 50;
+        import_bank(file, 2, filed, slot_for);
+        CHECK(filed.pads[32].used() && filed.pad_notes == before);
+    }
+    std::puts("generate files ok");
+}
+
+// A live source for the tests (no Generate in it): a groove of notes on its own loop of `loop` quarter notes, played
+// round and round on the track's clock, each hit as the engine is to play it. It keeps every call, and counts spans
+// that do not carry on from the last without saying so.
+struct FakeSource final : LiveSource {
+    struct Note { double at; int note, velocity; double length; };
+    std::vector<Note> groove;
+    double loop = 8;
+    struct Call { LiveSpan span; std::vector<LivePad> pads; uint64_t block = 0; };
+    std::vector<Call> calls;
+    uint64_t block = 0; // set by the test before each render, for the calls' record
+    bool playing = false;
+    double next = 0;
+    unsigned breaks = 0;
+    bool run(const LiveSpan& s, LiveOut& out) override {
+        Call c {s, std::vector<LivePad>(s.pads, s.pads + s.pad_count), block};
+        c.span.pads = nullptr;
+        calls.push_back(c);
+        if (!s.running) { const bool cut = playing; playing = false; return cut; }
+        const bool cut = playing && s.moved;
+        if (playing && !s.moved && s.start != next) ++breaks;
+        if (s.end < s.start) ++breaks;
+        playing = true;
+        next = s.end;
+        for (double base = std::floor(s.start / loop) * loop - loop; base < s.end; base += loop)
+            for (const auto& n : groove) {
+                const double t = base + n.at;
+                if (t >= s.start && t < s.end && t >= 0) out.hit(t, n.note, n.velocity, n.length);
+            }
+        return cut;
+    }
+    unsigned stops() const { unsigned n = 0; for (const auto& c : calls) n += !c.span.running; return n; }
+    unsigned moves() const { unsigned n = 0; for (const auto& c : calls) n += c.span.running && c.span.moved; return n; }
+};
+
+// The kit the live tests play: track 1, Generate, pads A01-A04 a tone held as long as each hit (Gate), the rest empty;
+// its map fitted as a kit can be: note 40 on A03 and on B16 too (A03, the lowest, plays it; B16's own 67 is on no pad),
+// 41 on A04, A03's and A04's old notes moved onto A05 and A06 (empty). Track 2 an empty kit, to solo. 120 BPM: a
+// quarter note is 22050 frames.
+struct LiveRig {
+    std::unique_ptr<Project> project = std::make_unique<Project>();
+    std::unique_ptr<PatternBank> bank = std::make_unique<PatternBank>();
+    std::unique_ptr<EngineHost> host = std::make_unique<EngineHost>();
+    FakeSource source;
+    SampleData tone = tone_sample();
+    std::vector<int32_t> out = std::vector<int32_t>(256);
+    std::vector<float> stems = std::vector<float>(size_t(track_count) * EngineHost::block);
+    std::vector<float> heard;              // track 1 as heard (its stem)
+    std::vector<MidiOutEvent> midi;        // Pad MIDI Out: each hit's note on and off, on its frame
+    std::vector<EngineHost::LiveWritten> written;
+    uint64_t frame = 0;
+    static constexpr double quarter = 22050;
+    explicit LiveRig(uint32_t length = 16 * ticks_per_quarter) {
+        tone_kit(*project, 0);
+        load_sound(project->tracks[1], EngineKind::Sampler, 0);
+        auto& kit = project->tracks[0];
+        for (unsigned p = 0; p < 4; ++p) kit.pads[p].play = PadPlay::Gate;
+        kit.layout = PadLayout::Generate;
+        kit.pad_notes[2] = 40; kit.pad_notes[4] = 38; kit.pad_notes[3] = 41; kit.pad_notes[5] = 39; kit.pad_notes[31] = 40;
+        project->tempo = 1200;
+        bank->at[0][0].length = length; bank->at[0][0].free = false;
+        bank->at[0][1].length = length; bank->at[0][1].free = false;
+        host->load(*project, *bank);
+        host->set_live_source(&source);
+        host->set_audio_format(44100, 384);
+        CHECK(host->offer_sample(0, &tone));
+        host->send({Command::Type::MidiTrack, 0, 0, 1, 1}); // Pad MIDI Out, always: the hits as they go
+    }
+    void render(unsigned blocks = 1) {
+        for (unsigned b = 0; b < blocks; ++b) {
+            source.block = frame / EngineHost::block;
+            host->render(out.data(), EngineHost::block, 1, nullptr, stems.data());
+            heard.insert(heard.end(), stems.begin(), stems.begin() + EngineHost::block);
+            frame += EngineHost::block;
+            MidiOutEvent e;
+            while (host->take_midi(e)) midi.push_back(e);
+            EngineHost::LiveWritten w;
+            while (host->take_live_written(w)) written.push_back(w);
+        }
+    }
+    void until(double quarters) { while (double(frame) < quarters * quarter) render(); } // to the block holding it
+    // A timed command on frame `at`, sent the block before it (timed commands reach three blocks ahead at most).
+    void at_frame(Command c, uint64_t at) {
+        while (frame + EngineHost::block < at - at % EngineHost::block) render();
+        c.timed = true; c.at = uint32_t(at);
+        host->send(c);
+    }
+    std::vector<std::pair<uint64_t, int>> ons(uint64_t from = 0, uint64_t to = UINT64_MAX) const {
+        std::vector<std::pair<uint64_t, int>> v;
+        for (const auto& e : midi) if (e.kind == MidiOutEvent::Kind::NoteOn && e.frame >= from && e.frame < to) v.push_back({e.frame, e.a});
+        return v;
+    }
+    // A hit on the clock at `q` quarter notes plays on the first frame at or after it (within a frame: the tick it falls
+    // in may have come up to a frame late, as every tick does).
+    static bool on_time(uint64_t f, double q) { return double(f) >= q * quarter - 1e-6 && double(f) < q * quarter + 2; }
+};
+
+void live_source_hook() {
+    // A source's hits reach the pads the kit's map gives their notes, each on its frame, as the track's clock runs on
+    // through the pattern's loops (a groove of two bars through a pattern of four); a note no pad holds, or one on an
+    // empty pad, is silent. The spans follow on, the start said once.
+    {
+        LiveRig rig;
+        rig.source.groove = {{0.0, 40, 100, 0.125}, {0.95, 41, 90, 0.125}, {2.0, 67, 100, 0.125}, {3.0, 39, 100, 0.125},
+                             {4.5, 40, 80, 0.125}, {6.25, 36, 70, 0.125}};
+        rig.host->send({Command::Type::Play});
+        rig.until(24.5);
+        const auto on = rig.ons();
+        const double at[] {0, 0.95, 4.5, 6.25, 8, 8.95, 12.5, 14.25, 16, 16.95, 20.5, 22.25, 24};
+        const int key[] {38, 39, 38, 36, 38, 39, 38, 36, 38, 39, 38, 36, 38}; // A03 (36 + 2), A04, A03, A01 (36 is A01's still)
+        CHECK(on.size() == std::size(at));
+        for (size_t n = 0; n < on.size() && n < std::size(at); ++n) CHECK(on[n].second == key[n] && LiveRig::on_time(on[n].first, at[n]));
+        CHECK(rig.source.breaks == 0 && rig.source.moves() == 1 && rig.source.stops() == 0); // one start; the loop at 16 is no jump
+        CHECK(rig.host->live_hits_lost() == 0);
+        // Sample-accurate: the hit at 0.95 sounds from its frame, after silence (A03's hit before it long over).
+        const size_t f = size_t(on[1].first);
+        CHECK(peak_of(rig.heard, f - 2000, f) < 1e-6f && peak_of(rig.heard, f, f + 3) > 0);
+        // Its notes' ends: the hit's length (an eighth of a quarter note, 2756 frames) on.
+        uint64_t off = 0;
+        for (const auto& e : rig.midi) if (e.kind == MidiOutEvent::Kind::NoteOff && e.a == 39 && e.frame > on[1].first) { off = e.frame; break; }
+        CHECK(off >= on[1].first + 2700 && off <= on[1].first + 2800);
+    }
+    // Pads land with their frame and their place on the clock; mutes hold (a pad's, then the track's); a printed
+    // pattern is silent (the source told it stopped, then started again when it is live).
+    {
+        LiveRig rig;
+        rig.source.groove = {{0.0, 40, 100, 0.125}, {1.0, 41, 100, 0.125}, {2.0, 40, 100, 0.125}, {3.0, 41, 100, 0.125}};
+        rig.source.loop = 4;
+        rig.host->send({Command::Type::Play});
+        const uint64_t down = 30000 + 37, up = 40000 + 5;
+        rig.at_frame({Command::Type::LivePad, 0, 0, 5, 1}, down);
+        rig.at_frame({Command::Type::LivePad, 0, 0, 5, 0}, up);
+        rig.until(3.5);
+        std::vector<std::pair<LivePad, LiveSpan>> got;
+        for (const auto& c : rig.source.calls) for (const auto& p : c.pads) got.push_back({p, c.span});
+        CHECK(got.size() == 2 && got[0].first.down && !got[1].first.down && got[0].first.pad == 5);
+        for (size_t n = 0; n < got.size(); ++n) {
+            const uint64_t landed = n ? up : down;
+            CHECK(got[n].first.frame == landed % EngineHost::block);
+            CHECK(std::fabs(got[n].first.at - double(landed) / LiveRig::quarter) * LiveRig::quarter < 2); // where it landed, to a frame or two
+            CHECK(got[n].second.start <= got[n].first.at + 1e-9 && got[n].second.start > got[n].first.at - 1.0 / 96); // the span it came with starts there
+        }
+        // A03's pad muted: its hits silent, A04's heard; the pad back, then the track muted: silent, then heard.
+        rig.host->send({Command::Type::PadMute, 0, 0, 2, 1});
+        rig.until(8);
+        const size_t q = size_t(LiveRig::quarter);
+        CHECK(peak_of(rig.heard, 4 * q, 5 * q) < 1e-6f && peak_of(rig.heard, 5 * q, 5 * q + 2000) > 0.01f);
+        CHECK(peak_of(rig.heard, 6 * q, 7 * q) < 1e-6f && peak_of(rig.heard, 7 * q, 7 * q + 2000) > 0.01f);
+        rig.host->send({Command::Type::PadMute, 0, 0, 2, 0});
+        rig.host->send({Command::Type::Mute, 0, 0, 0, 1});
+        rig.until(12);
+        CHECK(peak_of(rig.heard, 8 * q + 1000, 12 * q) < 1e-6f && rig.ons(8 * q, 12 * q).size() == 4); // muted: heard nowhere, played still
+        rig.host->send({Command::Type::Mute, 0, 0, 0, 0});
+        rig.until(13);
+        CHECK(peak_of(rig.heard, 12 * q + 1000, 12 * q + 2500) > 0.01f);
+        rig.host->send({Command::Type::Solo, 1, 0, 0, 1}); // another kit soloed: this one is not heard
+        rig.until(15);
+        CHECK(peak_of(rig.heard, 13 * q + 1000, 15 * q) < 1e-6f);
+        rig.host->send({Command::Type::Solo, 1, 0, 0, 0});
+        rig.until(16);
+        CHECK(peak_of(rig.heard, 15 * q + 1000, 15 * q + 2500) > 0.01f);
+        // Pattern 1 printed: silent while it plays, the source told once that it stopped; live again: it starts again.
+        const unsigned stops = rig.source.stops(), moves = rig.source.moves();
+        rig.host->send({Command::Type::LivePrinted, 0, 0, 0, 1});
+        rig.until(20);
+        CHECK(rig.ons(16 * q + 200, 20 * q).empty() && rig.source.stops() == stops + 1);
+        const size_t calls = rig.source.calls.size();
+        rig.until(22);
+        CHECK(rig.source.calls.size() == calls); // not asked while it is quiet
+        rig.host->send({Command::Type::LivePrinted, 0, 0, 0, 0});
+        rig.until(25);
+        CHECK(rig.source.moves() == moves + 1 && rig.ons(22 * q, 25 * q).size() >= 2);
+        CHECK(rig.source.breaks == 0);
+    }
+    // Ending what sounds: a jump the source says (Locate) ends its long hit on that frame; a stop ends it, said once,
+    // and nothing is asked while stopped; LiveOn 0 ends it and the source hears it stopped; All Notes Off ends it.
+    {
+        LiveRig rig;
+        rig.source.groove = {{0.0, 40, 100, 6.0}}; // held six quarter notes
+        rig.source.loop = 8;
+        auto off_of = [&](int key, uint64_t after) {
+            for (const auto& e : rig.midi) if (e.kind == MidiOutEvent::Kind::NoteOff && e.a == key && e.frame > after) return e.frame;
+            return uint64_t(0);
+        };
+        const size_t q = size_t(LiveRig::quarter);
+        rig.host->send({Command::Type::Play});
+        rig.until(1);
+        CHECK(peak_of(rig.heard, q / 2, q) > 0.05f);
+        Command locate {Command::Type::Locate};
+        locate.position = 5 * ticks_per_quarter; // the clock jumps to five quarter notes
+        rig.host->send(locate);
+        const uint64_t jumped = rig.frame;
+        rig.render(40);
+        CHECK(off_of(38, 0) == jumped && rig.source.moves() == 2); // ended on the jump's frame, not six quarter notes on
+        CHECK(peak_of(rig.heard, size_t(jumped) + 4000, size_t(jumped) + 5000) < 1e-4f);
+        while (rig.frame < jumped + 4 * q) rig.render();
+        const auto again = rig.ons(jumped);
+        CHECK(again.size() == 1 && double(again[0].first) >= double(jumped + 3 * q) - 1e-6 && double(again[0].first) < double(jumped + 3 * q) + 2); // clock 8, three quarter notes after clock 5
+        rig.host->send({Command::Type::Stop});
+        const uint64_t stopped = rig.frame;
+        rig.render(40);
+        CHECK(off_of(38, again[0].first) == stopped && rig.source.stops() == 1 && peak_of(rig.heard, size_t(stopped) + 4000) < 1e-4f);
+        const size_t calls = rig.source.calls.size();
+        rig.render(100);
+        CHECK(rig.source.calls.size() == calls); // stopped: not asked
+        rig.host->send({Command::Type::Play});
+        const uint64_t from = rig.frame; // the clock's 0
+        rig.render(8);
+        CHECK(rig.source.moves() == 3 && !rig.ons(from).empty() && rig.ons(from)[0].first == from);
+        const uint64_t left = rig.frame;
+        rig.host->send({Command::Type::LiveOn, 0, 0, 0, 0});
+        rig.render(40);
+        CHECK(off_of(38, from) == left && rig.source.stops() == 2 && peak_of(rig.heard, size_t(left) + 4000) < 1e-4f);
+        while (rig.frame < from + 9 * q) rig.render();
+        CHECK(rig.ons(from + 1).empty()); // no Generate: clock 8's hit not played
+        rig.host->send({Command::Type::LiveOn, 0, 0, 0, 1});
+        while (rig.frame < from + 17 * q) rig.render();
+        const auto on = rig.ons(from + 1);
+        CHECK(on.size() == 1 && double(on[0].first) >= double(from + 16 * q) - 1e-6 && double(on[0].first) < double(from + 16 * q) + 2 && rig.source.moves() == 4);
+        rig.render(4);
+        rig.host->send({Command::Type::AllNotesOff, 0});
+        const uint64_t panic = rig.frame;
+        CHECK(peak_of(rig.heard, size_t(panic) - 200, size_t(panic)) > 0.05f);
+        rig.render(40);
+        CHECK(peak_of(rig.heard, size_t(panic) + 4000, size_t(panic) + 5000) < 1e-4f && rig.source.breaks == 0);
+    }
+    // The take (Worn PK, 2026-11-28: Record on a Generate track is deliberate): armed mid-pattern, it starts at the
+    // pattern's next top, catches exactly one pass (the next pass's early downbeat with it, at the end of this one; the
+    // early one before its top left out), counts its bars, and ends by itself. Armed before Play with a count-in, it
+    // starts after the count-in. A stop cuts one short.
+    {
+        using W = EngineHost::LiveWritten;
+        using S = EngineHost::LiveTakeState;
+        LiveRig rig(8 * ticks_per_quarter); // two bars
+        rig.source.groove = {{0.0, 40, 100, 0.125}, {2.0, 41, 90, 0.125}, {4.0, 40, 80, 0.125}, {6.0, 41, 70, 0.125}, {7.95, 40, 60, 0.125}};
+        rig.host->send({Command::Type::Play});
+        rig.until(1.5);
+        rig.host->send({Command::Type::LiveTake, 0, 0, 0, 1});
+        rig.render();
+        CHECK(rig.host->live_take_state() == S::Armed && rig.host->live_take_track() == 0 && rig.host->live_take_bar() == 0);
+        rig.until(7.99);
+        CHECK(rig.host->live_take_state() == S::Armed && rig.written.empty());
+        rig.until(8.1);
+        CHECK(rig.host->live_take_state() == S::Running && rig.host->live_take_bar() == 1 && rig.host->live_take_bars() == 2);
+        rig.until(12.1);
+        CHECK(rig.host->live_take_bar() == 2);
+        rig.until(17);
+        CHECK(rig.host->live_take_state() == S::Ended && rig.host->live_take_bar() == 0);
+        const auto& w = rig.written;
+        CHECK(w.size() == 7 && w[0].kind == W::Kind::Began && w[0].pattern == 0 && w[0].ticks == 768 && w.back().kind == W::Kind::Ended && w.back().whole);
+        const uint32_t ticks[] {0, 192, 384, 576, 763};
+        const uint8_t pads[] {2, 3, 2, 3, 2}, velocities[] {100, 90, 80, 70, 60};
+        for (unsigned n = 0; n < 5 && n + 1 < w.size(); ++n)
+            CHECK(w[n + 1].kind == W::Kind::Hit && w[n + 1].tick == ticks[n] && w[n + 1].pad == pads[n] && w[n + 1].velocity == velocities[n] && w[n + 1].length == 12);
+        CHECK(rig.ons(size_t(16 * LiveRig::quarter)).size() >= 1); // the source plays on through it and after it
+    }
+    {
+        using W = EngineHost::LiveWritten;
+        using S = EngineHost::LiveTakeState;
+        LiveRig rig(4 * ticks_per_quarter); // a bar
+        rig.source.groove = {{0.0, 40, 100, 0.125}, {1.0, 41, 100, 0.125}};
+        rig.source.loop = 2;
+        rig.host->send({Command::Type::LiveTake, 0, 0, 0, 1});
+        rig.host->send({Command::Type::Play, 1}); // track 1: a bar's count-in first
+        rig.render(4);
+        CHECK(rig.host->count_in() > 0 && rig.host->live_take_state() == S::Armed);
+        rig.until(4.0 + 4.1); // the count-in's bar, then the take's
+        const auto& w = rig.written;
+        CHECK(w.size() >= 5 && w[0].kind == W::Kind::Began && w[1].tick == 0 && w[2].tick == 96 && w[3].tick == 192 && w[4].tick == 288);
+        CHECK(rig.host->live_take_state() == S::Ended && w.back().kind == W::Kind::Ended && w.back().whole && w.size() == 6);
+        CHECK(!rig.ons().empty() && LiveRig::on_time(rig.ons()[0].first, 4)); // nothing sounds in the count-in
+        rig.host->send({Command::Type::LiveTake, 0, 0, 0, 1});
+        rig.until(4.0 + 8.0 + 2.1); // the next top, then half its pass
+        CHECK(rig.host->live_take_state() == S::Running);
+        rig.host->send({Command::Type::Stop});
+        rig.render(2);
+        CHECK(rig.host->live_take_state() == S::Ended && w.back().kind == W::Kind::Ended && !w.back().whole);
+        rig.host->send({Command::Type::LiveTake, 0, 0, 0, 0});
+        rig.render();
+        CHECK(rig.host->live_take_state() == S::Idle && rig.host->live_take_track() == -1);
+    }
+    // Found OS 0.9, a punch kept with the pattern whose kind is one of the source's pads (live_source.h live_punch_base,
+    // Generate's punch-ins kept with KEEP): that pad pressed on the punch's tick and let go after its length, every
+    // pass, on the clock where the tick falls; one kept across the loop point is held through it, not pressed again;
+    // a printed pattern presses none.
+    {
+        LiveRig rig(4 * ticks_per_quarter); // a bar
+        rig.source.groove = {{0.0, 40, 100, 0.125}};
+        rig.source.loop = 4;
+        Pattern kept = rig.bank->at[0][0];
+        PatternPunch k;
+        k.tick = 2 * ticks_per_quarter; k.length = 48; k.kind = uint8_t(live_punch_base + 12);
+        kept.punches.push_back(k);
+        k.tick = 3 * ticks_per_quarter + 48; k.length = 48; k.kind = uint8_t(live_punch_base + 2); // to the loop's end
+        kept.punches.push_back(k);
+        k.tick = 0; k.length = 24; // and on from its start: one held across the loop point
+        kept.punches.push_back(k);
+        Command data {Command::Type::PatternData, 0, 0};
+        data.data = new Pattern(kept);
+        rig.host->send(data);
+        rig.host->send({Command::Type::Play});
+        rig.until(8.9);
+        std::vector<LivePad> got;
+        for (const auto& c : rig.source.calls) for (const auto& p : c.pads) got.push_back(p);
+        // Pass 1: A03's part from the start (0 to 0.25), A13 2.0 to 2.5, A03 from 3.5 held through the loop point on
+        // to 4.25. Pass 2 the same, A03 held on to 8.25.
+        const double at[] {0.0, 0.25, 2.0, 2.5, 3.5, 4.25, 6.0, 6.5, 7.5, 8.25};
+        const unsigned pads[] {2, 2, 12, 12, 2, 2, 12, 12, 2, 2};
+        const bool downs[] {true, false, true, false, true, false, true, false, true, false};
+        CHECK(got.size() == std::size(at));
+        for (size_t n = 0; n < got.size() && n < std::size(at); ++n)
+            CHECK(std::fabs(got[n].at - at[n]) < 1e-9 && got[n].pad == pads[n] && got[n].down == downs[n]);
+        rig.host->send({Command::Type::LivePrinted, 0, 0, 0, 1});
+        const size_t before = got.size();
+        rig.until(13);
+        got.clear();
+        for (const auto& c : rig.source.calls) for (const auto& p : c.pads) got.push_back(p);
+        CHECK(got.size() == before); // printed: nothing pressed
+        Pattern* old = nullptr;
+        while (rig.host->take_retired_pattern(old)) delete old;
+    }
+    std::puts("live source ok");
+}
+
 } // namespace
 
 int main() {
+    generate_layout_model(); // Found OS 0.9: the Generate layout, its files and the live source's hook
+    generate_files();
+    live_source_hook();
     slice_hit_notes();
     mixer_strips();
     channel_strip_sound();

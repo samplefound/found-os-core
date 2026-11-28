@@ -368,7 +368,7 @@ bool EngineHost::mid_block(Command::Type type) {
     switch (type) {
     case Type::NoteOn: case Type::NoteOff: case Type::PadNote: case Type::ArpKey: case Type::RepeatKey: case Type::Pressure: case Type::Audition:
     case Type::Param: case Type::Wheel: case Type::Bend: case Type::Control: case Type::Mod: case Type::Level: case Type::Pan: case Type::FxParam:
-    case Type::PadFxParam: case Type::PatternData: case Type::Recorded:
+    case Type::PadFxParam: case Type::PatternData: case Type::Recorded: case Type::LivePad:
         return true;
     default:
         return false;
@@ -480,6 +480,16 @@ void EngineHost::load_track(unsigned t, const Track& track) {
     slot.repeat.clear(); slot.repeat_late = -1; slot.sampler.release_layers();
     slot.repeat.on = track.repeat; slot.repeat.rate = track.repeat_rate % arp_rates;
     if (slot.kind == EngineKind::Midi) midi_program(t, frame_now); // the device gets the track's sound as it loads
+    // Found OS 0.9, the live source: whether it plays this kit, the patterns it is quiet on, the kit's pad note map.
+    // select_engine() let go of what sounded; the hits of the source's still to come go too. A source that played
+    // the track hears that it stopped at the next block, on the audio thread, if it no longer plays it.
+    for (auto& h : slot.hits) if (h.key >= 0 && h.live) { h.key = -1; --slot.hits_waiting; }
+    slot.live_held.reset(); slot.live_pad_count = 0; slot.live_kept = {};
+    slot.live = generate_pads(track);
+    slot.live_printed = track.generate.printed;
+    slot.pad_notes = track.pad_notes;
+    note_pads(slot.pad_notes, slot.note_pad);
+    live_mark(t);
 }
 
 void EngineHost::select_engine(Slot& slot, EngineKind kind) {
@@ -550,6 +560,9 @@ void EngineHost::apply(const Command& c) {
                 slots[t].engine->all_notes_off();
                 for (auto& off : slots[t].offs) off.key = -1;
                 slots[t].held = {};
+                // Found OS 0.9: the live source's hits still to come go with them (it plays on from its next span).
+                for (auto& h : slots[t].hits) if (h.key >= 0 && h.live) { h.key = -1; --slots[t].hits_waiting; }
+                slots[t].live_held.reset();
             }
         break;
     case Type::Engine: midi_all_off(c.track, frame_now); select_engine(slot, EngineKind(c.index)); break;
@@ -1162,8 +1175,10 @@ void EngineHost::apply(const Command& c) {
             for (auto& off : s.offs) if (off.key >= 0 && s.engine) { s.engine->note_off(off.key); off.key = -1; }
             s.held = {};
             s.print.release(dsp::sample_rate()); s.print_on = false; // freeze plan F2b: a Ring print's tail rings on
+            s.live_held.reset(); s.live_pad_count = 0; s.live_kept = {}; // Found OS 0.9: the live source hears it stopped in its next span
         }
         freeze_at_bar(); // stopped: no bar to wait for
+        if (live_take.state == LiveTakeState::Running) live_take_end(false); // a take stopped: cut short (an armed one waits for Play)
         break;
     case Type::Tempo:
         global_tempo = uint16_t(std::clamp<int>(c.value, 300, 3000));
@@ -1234,6 +1249,34 @@ void EngineHost::apply(const Command& c) {
         audio_in.cue();
         audio_pattern.store(-1, std::memory_order_relaxed);
         audio_track.store(int(c.track % track_count), std::memory_order_relaxed);
+        break;
+    case Type::LiveOn: // Found OS 0.9: the live source plays this kit, or no longer (what it sounds ends now)
+        if (c.track >= track_count) break;
+        if (!c.value) end_live(c.track, slot);
+        slot.live = c.value != 0;
+        live_mark(c.track);
+        break;
+    case Type::LivePrinted: // Found OS 0.9: a pattern the live source is quiet on (its notes printed), or live again
+        if (c.track < track_count) slot.live_printed.set(c.pattern % pattern_count, c.value != 0);
+        break;
+    case Type::PadNotes: // Found OS 0.9: eight pads of the kit's pad note map (pad_notes_command())
+        if (c.track >= track_count) break;
+        for (unsigned k = 0; k < 8; ++k)
+            slot.pad_notes[(c.index / 8 * 8 + k) % sampler_pads] = uint8_t(std::min((((k < 4 ? c.position : c.micros) >> (8 * (k % 4))) & 0xffu), 127u));
+        note_pads(slot.pad_notes, slot.note_pad);
+        break;
+    case Type::LivePad: // Found OS 0.9: one of the source's pads, where it landed (on its frame: send_at())
+        if (c.track >= track_count || !slot.live || !live_source) break;
+        if (slot.live_pad_count == slot.live_pads.size()) { live_lost.fetch_add(1, std::memory_order_relaxed); break; }
+        slot.live_pads[slot.live_pad_count++] = LivePad {live_plays(slot) ? live_clock(slot, 0) : 0, block_at, uint8_t(c.index % 16), c.value != 0};
+        break;
+    case Type::LiveTake: // Found OS 0.9: one take at a time; one running is cut short by the next or by 0
+        if (c.track >= track_count) break;
+        if (live_take.state == LiveTakeState::Running) live_take_end(false);
+        live_take = LiveTake {};
+        live_take.state = c.value ? LiveTakeState::Armed : LiveTakeState::Idle;
+        live_take.track = uint8_t(c.track);
+        publish_take();
         break;
     case Type::Freeze: { // freeze plan F2b
         if (c.track >= track_count) { retire_freeze(c.freeze); break; }
@@ -2207,6 +2250,7 @@ void EngineHost::mtc_place(double seconds) {
     sync_stop(frame_now); // the clocks out go on from the new place
     count_left = 0; count_beat.store(0, std::memory_order_relaxed); count_rest.store(0, std::memory_order_relaxed);
     until_tick = (at - ticks) * tick_length(); // the tick after the place, to the sample
+    tick_interval = tick_length();             // and the tick it falls in (Found OS 0.9: the live source's clock)
     for (auto& s : slots) for (auto& skip : s.skips) skip.key = -1;
     if (punch_from_song) { punch.stop(); punch_from_song = false; } // the song's punch was the old place's
     if (song_mode) {
@@ -2348,6 +2392,7 @@ void EngineHost::play_hit(unsigned t, Slot& slot, const PendingHit& hit, uint64_
     if (slot.engine && hit.sound) { // a frozen track's sequenced hits sound in its print (freeze plan F2b)
         engine_note_on(slot, hit.key, hit.velocity, hit.accent ? accent_gain : 1.0f);
         schedule_off(slot, hit.key, hit.length);
+        if (hit.live) slot.live_held.set(unsigned(hit.key - int(sampler_first_note)) % sampler_pads); // Found OS 0.9: end_live() ends it
     }
     if (hit.midi >= 0) midi_note(t, hit.midi, hit.velocity, uint64_t(std::max<int64_t>(0, int64_t(at) + hit.shift)), hit.length);
     hits_played.fetch_add(1, std::memory_order_relaxed);
@@ -2386,6 +2431,191 @@ void EngineHost::drop_hits() {
         for (auto& h : slot.hits) h.key = -1;
         slot.hits_waiting = 0;
     }
+}
+
+// --- Found OS 0.9: the live source (engine/live_source.h) ---
+
+// The track's clock `ahead` frames into this run: the ticks since its pattern began, less what is left of the tick
+// playing now (until_tick, as the run loop counts it down, out of the frames that tick lasts), in quarter notes. It
+// stops at the next tick until that tick plays, as the sequencer does, and so never runs past a pattern's note.
+double EngineHost::live_clock(const Slot& slot, double ahead) const {
+    const double left = std::max(until_tick - ahead * speed, 0.0);
+    const double part = std::min(left / std::max(tick_interval, 1.0), 1.0);
+    return (double(uint32_t(tick_now - slot.start)) - part) / ticks_per_quarter;
+}
+
+// The source plays the kit now: the transport runs, any count-in is over, the track plays its pattern (not silent:
+// stopped, off, or no song clip there) and that pattern is not printed. Not a frozen track: its print plays it
+// (a print host has no live source).
+bool EngineHost::live_plays(const Slot& slot) const {
+    return slot.live && slot.kind == EngineKind::Sampler && slot.engine && running && !count_left && !slot.silent && !slot.freeze
+        && !slot.live_printed.test(slot.pattern % pattern_count);
+}
+
+// What the source's hits sound on this kit ends now, on this frame, and its hits to come go: a stop or a jump it
+// said, LiveOn 0. Only the pads its hits sounded on, through their offs: what a pad holds after its off (a one-shot
+// pad's tail) rings on, as after any note's.
+void EngineHost::end_live(unsigned t, Slot& slot) {
+    for (auto& h : slot.hits) if (h.key >= 0 && h.live) { h.key = -1; --slot.hits_waiting; }
+    if (slot.live_held.none()) return;
+    for (unsigned pad = 0; pad < sampler_pads; ++pad) {
+        if (!slot.live_held.test(pad)) continue;
+        const int key = int(sampler_first_note + pad);
+        for (auto& off : slot.offs) if (off.key == key) { engine_note_off(slot, key); off.key = -1; }
+        if (key <= 127) midi_note_off(t, key, frame_now + block_at);
+    }
+    slot.live_held.reset();
+}
+
+// Each live track's span of this run, `frames` from block_at, which ends at the next tick at the latest: the clock
+// moves evenly through it. A span starts where the last one ended, unless the clock no longer carries on from there
+// (by more than a tick: Play, Locate, a launch, a song clip, Rebase): then from where it is, and `moved`. The hits
+// come back on the clock; each goes on its frame (the first at or after it, as a tick's notes do) as a hit to come,
+// which run_hits() plays as a ratchet's, through the kit's pad note map. A stop is said once, then nothing is asked.
+void EngineHost::run_sources(unsigned frames, bool held) {
+    for (unsigned t = 0; t < track_count; ++t) {
+        if (!((live_tracks >> t) & 1)) continue;
+        auto& slot = slots[t];
+        const bool plays = live_plays(slot);
+        if (!plays && !slot.live_running) { slot.live_pad_count = 0; live_mark(t); continue; }
+        LiveSpan span;
+        span.track = t;
+        span.tempo = tempo / 10.0;
+        span.pads = slot.live_pads.data();
+        span.pad_count = slot.live_pad_count;
+        double now = slot.live_until, rate = 0; // rate: quarter notes a frame
+        if (plays) {
+            now = live_clock(slot, 0);
+            const double end = held ? now : live_clock(slot, frames);
+            rate = held ? 0 : speed / std::max(tick_interval, 1.0) / ticks_per_quarter;
+            span.running = true;
+            span.moved = !slot.live_running || std::fabs(now - slot.live_until) > 1.0 / ticks_per_quarter;
+            span.start = span.moved ? now : slot.live_until;
+            span.end = std::max(end, span.start);
+            if (!span.moved && span.end <= span.start && !span.pad_count) continue; // nothing new to ask for yet
+        } else {
+            span.start = span.end = slot.live_until; // it stopped: said once, then the track is not asked again
+        }
+        live_hits.begin(slot.note_pad);
+        const bool cut = live_source->run(span, live_hits);
+        slot.live_pad_count = 0;
+        if (live_hits.lost) { live_lost.fetch_add(live_hits.lost, std::memory_order_relaxed); live_hits.lost = 0; }
+        if (cut) end_live(t, slot); // what sounded before this span; its own hits are placed below
+        slot.live_running = plays;
+        if (!plays) { live_mark(t); continue; }
+        slot.live_until = span.end;
+        const auto length_of = [&](double quarters) { return std::max<int32_t>(64, int32_t(quarters * quarter_samples())); }; // held as play_event() holds a note
+        for (unsigned k = 0; k < live_hits.count; ++k) {
+            const auto& h = live_hits.got[k];
+            const unsigned pad = unsigned(h.pad);
+            if (!slot.sampler.pad_used(pad)) continue; // an empty pad: silent, as on the Live 3 (Worn PK, 2026-11-28)
+            if (live_take.state == LiveTakeState::Running && t == live_take.track) live_take_hit(t, h);
+            if (slot.hits_waiting == slot.hits.size()) { live_lost.fetch_add(1, std::memory_order_relaxed); continue; }
+            PendingHit hit;
+            hit.key = int32_t(sampler_first_note + pad);
+            hit.midi = hit.key <= 127 ? int16_t(hit.key) : int16_t(-1); // Pad MIDI Out as a sequenced hit's (past 127: none)
+            hit.velocity = uint8_t(std::clamp(h.velocity, 1, 127));
+            hit.samples = rate > 0 ? int32_t(std::clamp(std::ceil((h.at - now) / rate - 1e-6), 0.0, double(frames))) : 0;
+            hit.length = length_of(h.length);
+            hit.live = true;
+            for (auto& x : slot.hits)
+                if (x.key < 0) { x = hit; ++slot.hits_waiting; break; }
+        }
+    }
+}
+
+// On each tick of the take's track (tick()): an armed take starts on a top of the track's pattern while the source
+// plays it; a running one ends by itself when its pass is through, or cut short when the clock did not step on by one
+// tick (Locate, a launch, Play again), another pattern plays, or the source stopped playing it.
+void EngineHost::live_take_tick(unsigned t, Slot& slot, uint32_t elapsed, uint32_t length) {
+    auto& k = live_take;
+    const bool plays = live_plays(slot);
+    if (k.state == LiveTakeState::Running) {
+        if (!plays || slot.pattern != k.pattern || elapsed != k.last + 1) { live_take_end(false); return; }
+        if (elapsed - k.from >= k.length) { live_take_end(true); return; }
+        k.last = elapsed;
+        Speed sp = speed_of(speeds_now[t].load(std::memory_order_relaxed));
+        take_bar_now.store(unsigned(uint64_t(elapsed - k.from) * sp.num / sp.den / std::max(bar, 1u)) + 1, std::memory_order_relaxed);
+        return;
+    }
+    if (k.state != LiveTakeState::Armed || !plays || elapsed % std::max(length, 1u)) return;
+    k.state = LiveTakeState::Running;
+    k.pattern = slot.pattern;
+    k.from = k.last = elapsed;
+    k.length = std::max(length, 1u);
+    Speed sp = speed_of(speeds_now[t].load(std::memory_order_relaxed)); // its pattern plays scaled: written as it reads
+    LiveWritten w;
+    w.kind = LiveWritten::Kind::Began;
+    w.track = uint8_t(t); w.pattern = k.pattern;
+    w.ticks = uint32_t(uint64_t(k.length) * sp.num / sp.den);
+    if (!live_written.push(w)) live_lost.fetch_add(1, std::memory_order_relaxed);
+    take_bar_now.store(1, std::memory_order_relaxed);
+    take_bars_now.store((w.ticks + std::max(bar, 1u) - 1) / std::max(bar, 1u), std::memory_order_relaxed);
+    publish_take();
+}
+
+// A hit the source sounded while the take runs: where it fell in the pass, on the pattern's own tick (the nearest),
+// as written.
+void EngineHost::live_take_hit(unsigned t, const LiveHits::Hit& h) {
+    const auto& k = live_take;
+    const double at = h.at * ticks_per_quarter - double(k.from); // ticks into the pass
+    if (at < 0 || at >= double(k.length)) return; // before its top, or the next pass's
+    Speed sp = speed_of(speeds_now[t].load(std::memory_order_relaxed));
+    LiveWritten w;
+    w.kind = LiveWritten::Kind::Hit;
+    w.track = uint8_t(t); w.pattern = k.pattern;
+    w.pad = uint8_t(h.pad); w.velocity = uint8_t(std::clamp(h.velocity, 1, 127));
+    w.tick = uint32_t(uint64_t(uint32_t(std::lround(at)) % k.length) * sp.num / sp.den);
+    w.length = uint16_t(std::clamp<int64_t>(std::lround(h.length * ticks_per_quarter * sp.num / sp.den), 1, 65535));
+    if (!live_written.push(w)) live_lost.fetch_add(1, std::memory_order_relaxed);
+}
+
+void EngineHost::live_take_end(bool whole) {
+    LiveWritten w;
+    w.kind = LiveWritten::Kind::Ended;
+    w.track = live_take.track; w.pattern = live_take.pattern; w.whole = whole;
+    if (!live_written.push(w)) live_lost.fetch_add(1, std::memory_order_relaxed);
+    live_take.state = LiveTakeState::Ended;
+    publish_take();
+}
+
+// Found OS 0.9: Generate's punch-ins kept with KEEP (live_source.h live_punch_base), pressed and let go on their ticks
+// as a hand would, each on the tick's own place on the track's clock and the tick's frame. Only while the source
+// plays the track: a printed pattern, a stop or a frozen track hears none.
+void EngineHost::live_pad_push(Slot& slot, unsigned pad, bool down) {
+    if (slot.live_pad_count == slot.live_pads.size()) { live_lost.fetch_add(1, std::memory_order_relaxed); return; }
+    slot.live_pads[slot.live_pad_count++] = LivePad {double(uint32_t(tick_now - slot.start)) / ticks_per_quarter, block_at, uint8_t(pad % 16), down};
+}
+
+void EngineHost::live_kept_press(unsigned, Slot& slot, unsigned pad, uint32_t length, uint32_t room) {
+    pad %= 16;
+    if (!slot.live || !live_source || !live_plays(slot)) return;
+    const uint32_t until = tick_now + std::clamp<uint32_t>(length, 1, std::max<uint32_t>(room, 1));
+    if (!slot.live_kept[pad]) live_pad_push(slot, pad, true); // held already (one part carrying on into the next): it stays held
+    slot.live_kept[pad] = until + 1;
+}
+
+void EngineHost::live_kept_tick(unsigned, Slot& slot) {
+    for (unsigned pad = 0; pad < 16; ++pad) {
+        if (!slot.live_kept[pad] || slot.live_kept[pad] - 1 > tick_now) continue;
+        slot.live_kept[pad] = 0;
+        if (live_plays(slot)) live_pad_push(slot, pad, false);
+    }
+}
+
+void EngineHost::live_kept_drop(unsigned, Slot& slot, bool tell) {
+    for (unsigned pad = 0; pad < 16; ++pad) {
+        if (!slot.live_kept[pad]) continue;
+        slot.live_kept[pad] = 0;
+        if (tell && live_plays(slot)) live_pad_push(slot, pad, false);
+    }
+}
+
+void EngineHost::publish_take() {
+    const bool any = live_take.state != LiveTakeState::Idle;
+    take_track_now.store(any ? int(live_take.track) : -1, std::memory_order_relaxed);
+    if (live_take.state != LiveTakeState::Running) { take_bar_now.store(0, std::memory_order_relaxed); take_bars_now.store(0, std::memory_order_relaxed); }
+    take_state_now.store(uint8_t(live_take.state), std::memory_order_release);
 }
 
 void EngineHost::arp_note(Slot& slot, int key, int velocity, int from, int32_t length) {
@@ -2749,6 +2979,10 @@ void EngineHost::play_song_punches() {
 void EngineHost::play_pattern_punches(unsigned t, const Pattern& pattern, uint32_t at, uint32_t end) {
     for (const auto& e : pattern.punches) {
         if (e.tick != at) continue;
+        if (is_live_punch(e.kind)) { // Found OS 0.9: the live source's pad, kept (live_source.h), pressed for its length
+            live_kept_press(t, slots[t], unsigned(e.kind - live_punch_base), e.length, end > at ? end - at : 1);
+            continue;
+        }
         uint32_t until = tick_now + std::clamp<uint32_t>(e.length, 1, std::max<uint32_t>(end > at ? end - at : 1, 1));
         Kept* slot = nullptr;
         for (auto& k : kept) if (k.due && k.until <= tick_now && k.track == t && same_punch(k, e)) { slot = &k; break; }
@@ -2781,7 +3015,7 @@ void EngineHost::fit_kept(unsigned t) {
         uint32_t until = tick_now;
         for (const auto& e : pattern.punches) {
             uint64_t ends = std::min<uint64_t>(uint64_t(e.tick) + std::max<uint32_t>(e.length, 1), end);
-            if (same_punch(k, e) && e.tick < at && at < ends) until = tick_now + uint32_t(ends - at);
+            if (!is_live_punch(e.kind) && same_punch(k, e) && e.tick < at && at < ends) until = tick_now + uint32_t(ends - at);
         }
         k.until = until;
     }
@@ -2799,12 +3033,14 @@ bool EngineHost::edit_loop(unsigned t, uint32_t length, uint32_t& from, uint32_t
 
 void EngineHost::drop_kept(unsigned t) {
     for (auto& k : kept) if (k.due && k.track == t) k.until = std::min(k.until, tick_now);
+    live_kept_drop(t, slots[t % track_count], true); // Found OS 0.9: the live source's kept pads let go with them
 }
 
 // The transport stops (Stop, or the song at its end): the song's punch and every kept one let go now. Their lengths
 // are counted in ticks, and none comes after this.
 void EngineHost::drop_punches() {
     if (punch_from_song) { punch.stop(); punch_from_song = false; }
+    for (auto& s : slots) s.live_kept = {}; // Found OS 0.9: the live source hears that it stopped, which lets go of every pad
     for (auto& k : kept) { if (k.on) k.punch.stop(); k.on = k.due = false; }
 }
 
@@ -2905,6 +3141,7 @@ void EngineHost::tick() {
         count_rest.store(count_left, std::memory_order_relaxed);
         if (!count_left) count_beat.store(0, std::memory_order_relaxed);
         until_tick += tick_length();
+        tick_interval = until_tick; // Found OS 0.9: the live source's clock runs through the count-in's last tick to the first
         // The arps' and Note Repeat's clock ran through the count-in: it starts again with the take's first tick, so
         // Seq Record writes their notes from the pattern's start, not a bar on.
         if (!count_left) { arp_ticks = 0; until_arp = until_tick; arp_origin = tick_now; }
@@ -2944,6 +3181,7 @@ void EngineHost::tick() {
         auto& slot = slots[t];
         bool sound = slot.engine != nullptr, midi = out_channel[t] && out_mode[t]; // an empty track may still play MIDI out
         if ((!sound && !midi) || slot.silent) {
+            if (live_take.state == LiveTakeState::Running && t == live_take.track) live_take_end(false); // Found OS 0.9: its take cut short
             drop_kept(t); // pad-fx C: its pattern's punches stop with it
             if (slot.print_on || slot.print.playing()) { slot.print.release(dsp::sample_rate()); slot.print_on = false; } // a STOP, no clip
             if (slot.audio.player.playing()) slot.audio.player.release(dsp::sample_rate()); // freeze plan F3
@@ -2960,8 +3198,11 @@ void EngineHost::tick() {
         Speed sp = speed_of(speeds_now[t].load(std::memory_order_relaxed)); // published as written (its pattern plays scaled)
         positions_now[t].store(int(uint64_t(at) * sp.num / sp.den), std::memory_order_relaxed);
         if (!pattern.punches.empty()) play_pattern_punches(t, pattern, at, end); // pad-fx C: punches kept with it
+        if (slot.live) live_kept_tick(t, slot); // Found OS 0.9: the live source's kept pads whose length is through (after: one going on stays held)
         passes_now[t].store(pass, std::memory_order_relaxed);
         if (at == 0 && int(t) == cue_track) { take.go(block_at); cue_track = -1; } // Rec length Seq: the take starts with the pattern
+        if (t == live_take.track && (live_take.state == LiveTakeState::Armed || live_take.state == LiveTakeState::Running))
+            live_take_tick(t, slot, elapsed, length); // Found OS 0.9: the live source's take, a pass of the pattern
         if (slot.freeze && sound) print_tick(t, slot, at, length); // freeze plan F2b
         if (slot.kind == EngineKind::Audio) audio_tick(t, slot, at); // freeze plan F3: its pattern's take
         // Its print plays the notes: they go out by MIDI alone (freeze plan F2d: a deep freeze's engine never hears them).
@@ -2984,6 +3225,7 @@ void EngineHost::tick() {
     tick_frames.store(float(tick_samples(tick_now) / speed), std::memory_order_relaxed);
     tick_head.store(head + 1, std::memory_order_release);
     until_tick += tick_samples(tick_now);
+    tick_interval = until_tick; // Found OS 0.9: the frames this tick lasts, as the live source's clock counts them
     ++tick_now;
     tick_count.store(tick_now, std::memory_order_relaxed);
 }
@@ -3277,6 +3519,8 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         // sequencer's notes do; with none, the runs are not split for ticks that play nothing.
         if (until_arp <= 0) { block_at = done; arp_tick(); until_arp += arp_tick_length(); continue; }
         if (arp_live()) n = std::min({n, unsigned(std::ceil(until_arp)), next_late()});
+        // Found OS 0.9: the live source's hits in this run, each a hit to come on its frame (run_hits() below plays it).
+        if (live_tracks && live_source) { block_at = done; run_sources(n, held); }
         // Ratchets' hits on their frames: the run ends where the next one is due.
         n = std::min(n, next_hit());
         block_at = done;

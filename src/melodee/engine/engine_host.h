@@ -16,6 +16,7 @@
 #include "melodee/engine/effects.h"
 #include "melodee/engine/pad_fx_info.h"
 #include "melodee/engine/punch.h"
+#include "melodee/engine/live_source.h"
 #include "melodee/engine/render_pool.h"
 #include "melodee/engine/sampler.h"
 #include "melodee/engine/take_recorder.h"
@@ -368,6 +369,37 @@ public:
     // MIDI thread (roadmap P1): a note the arp (Note Repeat) played while Seq Record was on, for the pattern it fell in.
     struct ArpWritten { uint8_t track = 0, pattern = 0; uint16_t key = 0; uint8_t velocity = 0, cutoff = 0; uint32_t tick = 0; uint16_t length = 0; };
     bool take_arp_written(ArpWritten& note) { return arp_written.pop(note); }
+
+    // Found OS 0.9 (Worn PK, 2026-11-28), the live source (engine/live_source.h): the one object that plays the kit of
+    // every live track (LiveOn: model/scales.h generate_pads()), set before the audio thread starts (or while it is
+    // parked); nullptr, the default: none, and those tracks play their patterns alone. A print host never has one.
+    void set_live_source(LiveSource* source) { live_source = source; }
+    // The take (Command::LiveTake; Record on a Generate track is deliberate, Worn PK 2026-11-28): armed, then running
+    // from the top of the track's pattern (after any count-in) for exactly one pass, then ended by itself. Any thread:
+    // its state, its track (-1 none), and while it runs the bar of its pass playing now (1 up) and the pass's bars, as
+    // the header's REC 2/4 shows them.
+    enum class LiveTakeState : uint8_t { Idle, Armed, Running, Ended };
+    LiveTakeState live_take_state() const { return LiveTakeState(take_state_now.load(std::memory_order_relaxed)); }
+    int live_take_track() const { return take_track_now.load(std::memory_order_relaxed); }
+    unsigned live_take_bar() const { return take_bar_now.load(std::memory_order_relaxed); }
+    unsigned live_take_bars() const { return take_bars_now.load(std::memory_order_relaxed); }
+    // MIDI thread: what a take caught, in the order it came. Began as its pass starts (its pattern, and the pattern's
+    // length in ticks); a Hit for each hit the source sounded on the kit while it ran (the kit pad, its velocity, where
+    // in the pattern 0..length-1 and its length, in ticks as written; a pad's mute, the track's or a solo elsewhere
+    // takes nothing from it, as Seq Record writes a muted pad's notes); Ended as it ends (`whole`: the pass ran to its
+    // end; false: cut short, by Stop, a jump, another pattern, the source going quiet there, or LiveTake 0).
+    struct LiveWritten {
+        enum class Kind : uint8_t { Began, Hit, Ended };
+        Kind kind = Kind::Hit;
+        uint8_t track = 0, pattern = 0, pad = 0, velocity = 0;
+        bool whole = false;  // Ended
+        uint16_t length = 0; // Hit: its length in ticks
+        uint32_t tick = 0;   // Hit: where in the pattern
+        uint32_t ticks = 0;  // Began: the pattern's length
+    };
+    bool take_live_written(LiveWritten& w) { return live_written.pop(w); }
+    // Any thread: live hits no list or queue had room for (none, in any test so far).
+    uint32_t live_hits_lost() const { return live_lost.load(std::memory_order_relaxed); }
     // MIDI thread: a pattern copy the audio thread played until a newer one came (PatternData), to free.
     bool take_retired_pattern(Pattern*& pattern) { return retired_patterns.pop(pattern); }
     // MIDI thread (issue 24): a sample's chop the audio thread held until a newer one came (Command::Chop), to free.
@@ -424,7 +456,8 @@ private:
     struct PendingOn { int32_t key = -1; int16_t velocity = 0; int32_t from = -1; int32_t samples = 0, length = 0; }; // an arp note swung late
     // A ratchet's hit still to come (roadmap P1): `samples` frames on it plays `key` (as the engine plays it; a kit
     // pad's semitones over it) and `midi` out, for `length` frames.
-    struct PendingHit { int32_t key = -1; int16_t midi = -1; uint8_t velocity = 0; bool accent = false, sound = true; int32_t samples = 0, length = 0, shift = 0; };
+    // Found OS 0.9: or a hit of the live source's (`live`), placed on its frame the same way (run_sources()).
+    struct PendingHit { int32_t key = -1; int16_t midi = -1; uint8_t velocity = 0; bool accent = false, sound = true, live = false; int32_t samples = 0, length = 0, shift = 0; };
     // Roadmap P2, one dispatch a block: a call to a track's engine the sequencing pass made past the block's first
     // frame, kept for the track's job to make at that frame (play_calls()).
     struct EngineCall {
@@ -509,7 +542,7 @@ private:
         std::unique_ptr<PadSubBuffers> pad_subs = std::make_unique<PadSubBuffers>(); // a kit's pads sent to submixes, each apart (8 kB)
         unsigned sub_pad_fed = 0;                                                 // a bit a submix: something there this block
         uint8_t pad_routes = 0;                                                   // this block: the submixes its pads are sent to
-        std::array<PendingHit, 32> hits {}; // ratchets' hits to come, each on its frame (hits_waiting)
+        std::array<PendingHit, 64> hits {}; // ratchets' and the live source's hits to come, each on its frame (hits_waiting)
         // Trig conditions (model/trig.h): how the last weighed note went, on the track and on each key (a kit's
         // lanes), and whether one has been weighed since Play (none yet: counted as played, for NEI).
         bool weighed = false, went = false;
@@ -554,6 +587,20 @@ private:
         AudioPack* audio_pack = nullptr;
         AudioPack* audio_leaving = nullptr;
         uint32_t audio_last = UINT32_MAX;
+        // Found OS 0.9, the live source (engine/live_source.h): it plays this kit (LiveOn), and was last told the
+        // transport runs; where its last span ended on the track's clock; the patterns it is quiet on (printed); the
+        // kit's pad note map and each note's pad (the lowest that holds it, -1 none); the source's pads since its
+        // last span; the kit pads its hits sound on, their offs still to come.
+        bool live = false, live_running = false;
+        double live_until = 0;
+        std::bitset<pattern_count> live_printed {};
+        PadNotes pad_notes = chromatic_pad_notes();
+        std::array<int16_t, 128> note_pad = [] { std::array<int16_t, 128> pads {}; note_pads(chromatic_pad_notes(), pads); return pads; }();
+        std::array<LivePad, 32> live_pads {};
+        unsigned live_pad_count = 0;
+        std::bitset<sampler_pads> live_held {};
+        // The source's pads its pattern's kept punches hold (live_punch_base), a tick each it lets go on + 1 (0: not held).
+        std::array<uint32_t, 16> live_kept {};
     };
     // The sequencing pass's calls to a track's engine: straight in at the block's first frame (nothing of it rendered
     // yet) or the old way (every track rendered up to each tick), else kept for its job, at block_at (roadmap P2).
@@ -593,6 +640,61 @@ private:
     bool trig_plays(unsigned t, Slot& slot, const Event& e, uint32_t pass);
     bool fill = false; // Fill held (Command::Fill)
     void arp_note(Slot& slot, int key, int velocity, int from, int32_t length); // with its pad's pressure
+    // Found OS 0.9, the live source. The live tracks and those whose source was not told yet that it stopped (a bit
+    // each); the frames the tick playing now lasts, as until_tick counted them from it; the source's hits of one call,
+    // each on the pad that answers its note. run_sources(): each live track's span of this run of `frames` (`held`:
+    // MIDI clock in holds the next tick), its hits placed as hits to come. live_clock(): the track's clock `ahead`
+    // frames into this run. live_plays(): the source plays the track now. end_live(): what its hits sound ends, and
+    // those to come go.
+    LiveSource* live_source = nullptr;
+    uint16_t live_tracks = 0;
+    double tick_interval = 1;
+    struct LiveHits final : LiveOut {
+        struct Hit { double at = 0, length = 0; int pad = -1, velocity = 0; };
+        std::array<Hit, 128> got {};
+        unsigned count = 0;
+        uint32_t lost = 0;
+        const std::array<int16_t, 128>* note_pad = nullptr;
+        void begin(const std::array<int16_t, 128>& pads) { note_pad = &pads; count = 0; }
+        void hit(double at, int note, int velocity, double length) override {
+            if (!note_pad || note < 0 || note > 127 || velocity < 1) return;
+            const int pad = (*note_pad)[size_t(note)];
+            if (pad < 0) return; // no pad holds it: silent
+            if (count == got.size()) { ++lost; return; }
+            got[count++] = {at, length, pad, std::min(velocity, 127)};
+        }
+    } live_hits;
+    void run_sources(unsigned frames, bool held);
+    double live_clock(const Slot& slot, double ahead) const;
+    bool live_plays(const Slot& slot) const;
+    void end_live(unsigned t, Slot& slot);
+    void live_mark(unsigned t) {
+        const uint16_t bit = uint16_t(1u << (t % track_count));
+        live_tracks = slots[t % track_count].live || slots[t % track_count].live_running ? uint16_t(live_tracks | bit) : uint16_t(live_tracks & ~bit);
+    }
+    // The take (LiveTake): armed for a track, running from `from` on its clock (ticks, a top of its pattern) for
+    // `length` ticks, the tick counted last; tick()'s check of it on each tick of its track; a hit caught; its end.
+    struct LiveTake {
+        LiveTakeState state = LiveTakeState::Idle;
+        uint8_t track = 0, pattern = 0;
+        uint32_t from = 0, length = 0, last = 0;
+    } live_take;
+    // A kept punch of the source's (live_source.h live_punch_base): its pad pressed on this tick for `length` ticks (at
+    // the loop's end at the latest, `room`), one held already carrying on; live_kept_tick() lets go of those due on
+    // this tick; live_kept_drop() lets go of them all (`tell`: the source hears it, else it is told it stopped anyway).
+    void live_kept_press(unsigned t, Slot& slot, unsigned pad, uint32_t length, uint32_t room);
+    void live_kept_tick(unsigned t, Slot& slot);
+    void live_kept_drop(unsigned t, Slot& slot, bool tell);
+    void live_pad_push(Slot& slot, unsigned pad, bool down);
+    void live_take_tick(unsigned t, Slot& slot, uint32_t elapsed, uint32_t length);
+    void live_take_hit(unsigned t, const LiveHits::Hit& hit);
+    void live_take_end(bool whole);
+    void publish_take();
+    std::atomic<uint8_t> take_state_now {0};
+    std::atomic<int> take_track_now {-1};
+    std::atomic<unsigned> take_bar_now {0}, take_bars_now {0};
+    SpscQueue<1024, LiveWritten> live_written;
+    std::atomic<uint32_t> live_lost {0};
     void apply(const Command& command);
     void select_engine(Slot& slot, EngineKind kind);
     void tick();       // plays whatever falls on this clock tick, then moves on

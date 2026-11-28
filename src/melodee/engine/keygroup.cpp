@@ -237,6 +237,13 @@ std::vector<const KeygroupTags*> keygroup_layers(const KeygroupInstrument& instr
 
 std::string keygroup_sample(const KeygroupTags& layer) { return sample_of(layer); }
 
+PadNotes kit_pad_notes(const ProgramPadNotes& file) {
+    PadNotes map = chromatic_pad_notes();
+    for (const auto& [pad, note] : file)
+        if (pad >= 0 && pad < int(sampler_pads)) map[size_t(pad)] = uint8_t(std::clamp(note, 0, 127));
+    return map;
+}
+
 double keygroup_seconds(double value) { return 0.001 * std::pow(100000.0, std::clamp(value, 0.0, 1.0)); }
 
 // The MPC's own projects write a layer's volume as {gainCoefficient, controlValue, law}, the two

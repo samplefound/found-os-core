@@ -176,7 +176,24 @@ struct Command {
         // The mixer: index = bus, value 1: its return muted.
         BusMute,
         // The mixer: value 1: takes, Audio Recall and the input meter hear the input after its strip (else before).
-        InputWet
+        InputWet,
+        // Found OS 0.9, the live source (engine/live_source.h; Found OS's Generate). LiveOn: track, value 1: the source
+        // plays the track's kit (model/scales.h generate_pads()), 0: no longer, what it sounds ends.
+        LiveOn,
+        // track, pattern, value 1: that pattern's notes were printed (GenerateSettings::printed), the source is quiet
+        // while it plays; 0: live again.
+        LivePrinted,
+        // A kit's pad note map (Track::pad_notes), eight pads at a time: track, index = the first (0, 8 .. 120),
+        // position = the notes of pads index..index+3, micros = those of index+4..index+7, a byte each, the lowest
+        // first (pad_notes_command()).
+        PadNotes,
+        // One of the source's own pads (0..15 as `index`) pressed (value 1) or let go (0) on track `track`, sent with
+        // send_at() as a pad's note is, so it reaches the source with its frame.
+        LivePad,
+        // track, value 1: arm a take there, one pass of the track's pattern from its next top (after any count-in),
+        // ending by itself; its hits come back through take_live_written(). 0: an armed take let go, a running one
+        // ended where it is (cut short).
+        LiveTake
 
     };
     enum SubPart : uint16_t { SubLevel, SubPan, SubMute, SubSolo, SubSend0 }; // SubMix's index; SubSend0 + bus
@@ -207,6 +224,17 @@ struct Command {
     bool timed = false;
     uint32_t at = 0;
 };
+
+// Found OS 0.9: eight pads of a kit's pad note map from `first` (a multiple of 8), as Type::PadNotes carries them.
+inline Command pad_notes_command(unsigned track, const PadNotes& map, unsigned first) {
+    first = first / 8 * 8 % sampler_pads;
+    Command c {Command::Type::PadNotes, uint8_t(track), 0, uint16_t(first)};
+    for (unsigned k = 0; k < 4; ++k) {
+        c.position |= uint32_t(map[first + k]) << (8 * k);
+        c.micros |= uint32_t(map[first + 4 + k]) << (8 * k);
+    }
+    return c;
+}
 
 inline Command zone_trim_command(unsigned track, const ZoneTrim& z) {
     Command c {Command::Type::ZoneTrim, uint8_t(track), uint8_t(int(z.tune) + 128), uint16_t(z.pad), int16_t(z.level)};

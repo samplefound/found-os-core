@@ -138,6 +138,11 @@ std::string parse_mpc_program(const std::string& whole, KeygroupProgram& program
                 for (auto* layer : layers->getChildWithTagNameIterator("Layer")) instrument.layers.push_back(leaves_of(*layer));
             program.instruments.push_back(std::move(instrument));
         }
+    // Found OS 0.9: its pad note map, <PadNote number="1"> A01's (leaves_of() keeps only leaves, so it is read here).
+    if (auto* map = found->getChildByName("PadNoteMap"))
+        for (auto* pad : map->getChildWithTagNameIterator("PadNote"))
+            if (auto* note = pad->getChildByName("Note"))
+                program.pad_notes.push_back({pad->getIntAttribute("number") - 1, note->getAllSubText().trim().getIntValue()});
     return {};
 }
 
@@ -187,6 +192,7 @@ std::string import_mpc_program(const std::vector<uint8_t>& file, const std::stri
     project.scale = chromatic_scale;
     auto& track = project.tracks[0];
     load_sound(track, EngineKind::Sampler, 0);
+    track.pad_notes = kit_pad_notes(program.pad_notes); // Found OS 0.9: the kit's pad note map (none: the chromatic one)
     auto named = program.tags.count("ProgramName") ? program.tags["ProgramName"] : where.stem().string();
     track.set_name(named.c_str());
     auto number = [&](const char* tag, double fallback) {

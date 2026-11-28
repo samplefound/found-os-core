@@ -6,6 +6,7 @@
 #include <array>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 // An MPC keygroup program (.xpm, the XML kind) as the sampler's zones: the same
@@ -23,11 +24,20 @@ struct KeygroupInstrument {
     std::vector<KeygroupTags> layers;  // each <Layer>'s
 };
 
+// Found OS 0.9 (Worn PK, 2026-11-28): a drum program's pad note map as the file has it, (pad, note) with pad 0 for
+// A01 (an .xpm's <PadNote number="1">, an MPC 3 program's "value0"); empty when the file has none.
+using ProgramPadNotes = std::vector<std::pair<int, int>>;
+
 struct KeygroupProgram {
     std::string type;                  // <Program type="">: "Keygroup" is the one played
     KeygroupTags tags;
     std::vector<KeygroupInstrument> instruments;
+    ProgramPadNotes pad_notes;         // Found OS 0.9: <PadNoteMap>, or padNoteMap.noteForPad
 };
+
+// Found OS 0.9: a program's pad note map as a kit's (model/sampler.h PadNotes): Akai's chromatic map with each pad the
+// file names on its note, held to 0..127 (a pad past the kit's 128 left out). A file with none: the chromatic map.
+PadNotes kit_pad_notes(const ProgramPadNotes& file);
 
 SfzRead read_keygroup(const KeygroupProgram& program);
 

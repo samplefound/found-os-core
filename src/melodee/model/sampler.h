@@ -334,4 +334,26 @@ inline void pad_label(unsigned pad, char out[4]) {
     out[3] = 0;
 }
 
+// Found OS 0.9 (Worn PK, 2026-11-28): a kit's pad note map, the MPC's: pad p (0..127, A01 first) plays, and answers to,
+// MIDI note map[p]. Found OS's own notes for a kit stay 36 + pad (sampler_first_note); only the notes that come in as
+// MIDI notes go through the map (the live source's, engine/live_source.h). A kit with no map of its own has Akai's
+// chromatic one: A01 on 36, a note a pad, round past 127 (pad 93 is 0), as tools/hhdpkits.py chromatic() has it.
+using PadNotes = std::array<uint8_t, sampler_pads>;
+constexpr PadNotes chromatic_pad_notes() {
+    PadNotes map {};
+    for (unsigned p = 0; p < sampler_pads; ++p) map[p] = uint8_t((p + sampler_first_note) % 128);
+    return map;
+}
+// The pad a note plays: the lowest pad whose map holds it, as an MPC project's import has it (shell/mpc_project.cpp);
+// -1 when no pad holds it (the note is silent, as on the Live 3).
+inline int pad_of_note(const PadNotes& map, int note) {
+    for (unsigned p = 0; p < sampler_pads; ++p) if (int(map[p]) == note) return int(p);
+    return -1;
+}
+// The same for all 128 notes at once: each note's lowest pad, -1 none.
+inline void note_pads(const PadNotes& map, std::array<int16_t, 128>& out) {
+    out.fill(-1);
+    for (unsigned p = sampler_pads; p-- > 0;) if (map[p] < 128) out[map[p]] = int16_t(p);
+}
+
 } // namespace melodee

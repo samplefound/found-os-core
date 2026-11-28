@@ -739,6 +739,34 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         for (auto v : rs.voice) w.u8(uint8_t(v));
         w.end(at);
     }
+    for (unsigned t = 0; t < track_count; ++t) { // Found OS 0.9: a kit's Generate settings, where not a new Generate's (GenerateSettings)
+        const auto& g = project.tracks[t].generate;
+        if (g == GenerateSettings {}) continue;
+        at = w.begin("GNRT");
+        w.u8(t); w.u8(1); // the section's version; later fields go after these, read while the section has more
+        w.u8(g.groove); w.u8(g.stop);
+        for (auto k : g.take) w.u8(k);
+        for (auto d : g.dens) w.u8(d);
+        unsigned mutes = 0;
+        for (unsigned d = 0; d < GenerateSettings::drums; ++d) mutes |= unsigned(g.mute[d]) << d;
+        w.u8(mutes);
+        w.u8((pattern_count + 7) / 8); // the printed patterns, a bit each, pattern 0 the lowest bit of the first byte
+        for (unsigned b = 0; b < (pattern_count + 7) / 8; ++b) {
+            unsigned byte = 0;
+            for (unsigned k = 0; k < 8 && b * 8 + k < pattern_count; ++k) byte |= unsigned(g.printed.test(b * 8 + k)) << k;
+            w.u8(byte);
+        }
+        w.end(at);
+    }
+    for (unsigned t = 0; t < track_count; ++t) { // Found OS 0.9: a kit's pad note map, where not Akai's chromatic one (Track::pad_notes)
+        const auto& map = project.tracks[t].pad_notes;
+        if (map == chromatic_pad_notes()) continue;
+        at = w.begin("PNOT");
+        w.u8(t); w.u8(1); // the section's version
+        w.u8(sampler_pads); // the pads that follow, A01 first: each one's note
+        for (auto note : map) w.u8(note);
+        w.end(at);
+    }
     for (unsigned t = 0; t < track_count; ++t) { // a pattern chain (seq-sheet2 B): the patterns in the order they play
         const auto& tr = project.tracks[t];
         if (tr.chain_count < 2) continue;
@@ -1467,6 +1495,33 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             for (auto& v : rs.voice) v = int8_t(std::clamp(int(int8_t(r.u8())), -50, 50));
             if (!r.ok || t >= track_count || version < 1) continue;
             project->tracks[t].render = rs;
+            // Fields a later version adds are read here, after `if (r.done()) continue;`, as FADR's are.
+        } else if (name == "GNRT") { // Found OS 0.9: a kit's Generate settings; without it a new Generate's (GenerateSettings)
+            unsigned t = r.u8(), version = r.u8();
+            GenerateSettings g;
+            g.groove = uint8_t(std::min<unsigned>(r.u8(), GenerateSettings::grooves - 1));
+            g.stop = uint8_t(std::min<unsigned>(r.u8(), GenerateSettings::stops - 1));
+            for (auto& k : g.take) k = uint8_t(std::min<unsigned>(r.u8(), GenerateSettings::takes - 1));
+            for (auto& d : g.dens) d = uint8_t(std::min<unsigned>(r.u8(), GenerateSettings::densities - 1));
+            unsigned mutes = r.u8();
+            for (unsigned d = 0; d < GenerateSettings::drums; ++d) g.mute[d] = (mutes >> d) & 1;
+            unsigned bytes = r.u8();
+            for (unsigned b = 0; b < bytes && r.ok; ++b) { // a build with more patterns writes more: the ones past this build's are left
+                unsigned byte = r.u8();
+                for (unsigned k = 0; k < 8; ++k) if (b * 8 + k < pattern_count) g.printed.set(b * 8 + k, (byte >> k) & 1);
+            }
+            if (!r.ok || t >= track_count || version < 1) continue;
+            project->tracks[t].generate = g;
+            // Fields a later version adds are read here, after `if (r.done()) continue;`, as FADR's are.
+        } else if (name == "PNOT") { // Found OS 0.9: a kit's pad note map; without it Akai's chromatic one (Track::pad_notes)
+            unsigned t = r.u8(), version = r.u8(), count = r.u8();
+            PadNotes map = chromatic_pad_notes();
+            for (unsigned p = 0; p < count && r.ok; ++p) {
+                unsigned note = r.u8();
+                if (p < sampler_pads) map[p] = uint8_t(std::min(note, 127u));
+            }
+            if (!r.ok || t >= track_count || version < 1) continue;
+            project->tracks[t].pad_notes = map;
             // Fields a later version adds are read here, after `if (r.done()) continue;`, as FADR's are.
         } else if (name == "CHAN") { // a pattern chain (seq-sheet2 B); without it a track plays the one pattern
             unsigned t = r.u8(), count = r.u8();

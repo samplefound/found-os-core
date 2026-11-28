@@ -436,6 +436,18 @@ std::map<std::string, KeygroupInstrument> mpc_project_pads(const std::vector<uin
 }
 
 namespace {
+// Found OS 0.9: an MPC 3 program's pad note map as the file has it: "value0" (A01) and up in padNoteMap.noteForPad.
+ProgramPadNotes pad_notes_of(const juce::var& program) {
+    ProgramPadNotes out;
+    if (auto* map = program["padNoteMap"]["noteForPad"].getDynamicObject())
+        for (const auto& entry : map->getProperties()) {
+            const auto key = entry.name.toString();
+            if (key.length() > 5 && key.startsWith("value") && key.substring(5).containsOnly("0123456789"))
+                out.push_back({key.substring(5).getIntValue(), int(entry.value)});
+        }
+    return out;
+}
+
 // An MPC 3 program in JSON as the .xpm reader's tree, its layers' files in `data_folder` (relative to the file).
 std::string program_tree(const juce::var& program, const std::string& data_folder, KeygroupProgram& out) {
     const auto* instruments = program["drum"]["instruments"].getArray();
@@ -460,6 +472,7 @@ std::string program_tree(const juce::var& program, const std::string& data_folde
     if (!voices["monoRetrigger"].isVoid()) out.tags["MonoRetrigger"] = flag(voices, "monoRetrigger") ? "True" : "False";
     for (int n = 0; n < std::min(instruments->size(), mpc_pads); ++n)
         out.instruments.push_back(instrument_tags(instruments->getReference(n), n + 1, data_folder));
+    out.pad_notes = pad_notes_of(program); // Found OS 0.9: a kit's pad note map
     return {};
 }
 } // namespace
@@ -635,6 +648,7 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
         track.mix.mute = flag(mix, "mute") || flag(source, "mute");
         track.mix.solo = flag(mix, "solo");
         const auto colours = pad_colours_of(program["programPads"]);
+        track.pad_notes = kit_pad_notes(pad_notes_of(program)); // Found OS 0.9: the kit's pad note map, kept with the track
 
         for (int n = 0; n < std::min(instruments->size(), mpc_pads); ++n) {
             const auto& instrument = instruments->getReference(n);

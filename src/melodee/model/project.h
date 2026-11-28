@@ -18,6 +18,7 @@
 #include "melodee/model/strip.h"
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <iterator>
 #include <cstdint>
 #include <cstring>
@@ -284,7 +285,10 @@ struct Scene {
 // of the track's progression (model/progression.h). Files keep the number: new layouts go on the end.
 // Render (Found OS): each pad one of Render's chords, made by Render's engine in the project's key (src/melodee/render,
 // shell/render_pads.h), on a keygroup or synth track. An older build opens a Render track in Prog (TRAK's clamp).
-enum class PadLayout : uint8_t { Scale, Chromatic, Chords, Levels, Drums, Prog, Render, Count };
+// Generate (Found OS 0.9, Worn PK 2026-11-28): a kit's, its pads still playing the kit while the product's live source
+// (engine/live_source.h; Found OS's Generate, src/melodee/generate) plays the kit's groove on the bar. An older build
+// opens a Generate kit in Render (TRAK's clamp), which a kit never plays (model/scales.h render_pads()): a plain kit.
+enum class PadLayout : uint8_t { Scale, Chromatic, Chords, Levels, Drums, Prog, Render, Generate, Count };
 
 // Found OS: a track's Render layout, Render for MPC's own controls at Render's own starting values: Lo-fi / Boom Bap
 // (genre 3) with Lo-fi's 7th chords (size 1) and Root bass (bass 1), Balanced (dev 1), Humanize Mechanical, Strum Off,
@@ -302,6 +306,26 @@ struct RenderSettings {
             && dir == o.dir && voice == o.voice && size_touched == o.size_touched && bass_touched == o.bass_touched;
     }
     bool operator!=(const RenderSettings& o) const { return !(*this == o); }
+};
+
+// Found OS 0.9: a kit track's Generate layout, the numbers Generate's own controls keep (src/melodee/generate's
+// Settings), at a new Generate's: groove 0..99 (shown + 1), Feel's stop 0..4, and for each of its four drums in its
+// order a take 0..20 (0 the groove's own), a density 0..6 (3 as played) and a mute. Plain numbers: what they play is
+// the product's. `printed`: the track's patterns whose notes Print or a take wrote (Claude's call for the wiring,
+// 2026-11-28), a bit a pattern, where the live source is quiet; a pattern without its bit plays live. Saved (GNRT)
+// only where a track's differ from these.
+struct GenerateSettings {
+    static constexpr unsigned drums = 4;
+    static constexpr uint8_t grooves = 100, stops = 5, takes = 21, densities = 7, as_played = 3;
+    uint8_t groove = 0, stop = 0;
+    std::array<uint8_t, drums> take {};
+    std::array<uint8_t, drums> dens {as_played, as_played, as_played, as_played};
+    std::array<bool, drums> mute {};
+    std::bitset<pattern_count> printed {};
+    bool operator==(const GenerateSettings& o) const {
+        return groove == o.groove && stop == o.stop && take == o.take && dens == o.dens && mute == o.mute && printed == o.printed;
+    }
+    bool operator!=(const GenerateSettings& o) const { return !(*this == o); }
 };
 
 constexpr unsigned max_chain = 8; // a track's pattern chain (seq-sheet2 B), patterns in the order played
@@ -374,6 +398,11 @@ struct Track {
     int8_t prog_shift = 0;
     uint8_t prog_voicing = 0;
     RenderSettings render; // Found OS: the Render layout's settings (above)
+    GenerateSettings generate; // Found OS 0.9: a kit's Generate layout's settings (above)
+    // Found OS 0.9: the kit's pad note map (model/sampler.h PadNotes), kept with the track as an MPC program brings it
+    // (shell/mpc_program.cpp), so the live source's notes find the pads a fitted kit put them on, as the Live 3 plays
+    // them. Akai's chromatic map until a program brings one. Saved (PNOT) only where it differs from that.
+    PadNotes pad_notes = chromatic_pad_notes();
     // Note Repeat: every pad held, again on each step of its rate (engine/note_repeat.h).
     bool repeat = false;
     uint8_t repeat_rate = 4; // engine/arp.h, 4 is 1/16

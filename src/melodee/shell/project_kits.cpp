@@ -32,6 +32,7 @@ KitImport import_kit(const Project& from, unsigned track, Track& into, const std
     into.params = src.params;
     into.name_from(src.name);
     into.pad_fx = src.pad_fx;
+    into.pad_notes = src.pad_notes; // Found OS 0.9: WHOLE KIT takes the kit's pad note map (an MPC program's, as imported)
     into.pad_mutes = {};
     into.bank = 0; into.last_pad = 0; into.levels = false;
     std::array<int, sample_slots> mapped;
@@ -57,6 +58,8 @@ KitImport import_kit(const Project& from, unsigned track, Track& into, const std
 }
 
 KitImport import_bank(const BankFile& from, unsigned bank, Track& into, const std::function<int(const SampleRef&)>& slot_for) {
+    // Found OS 0.9: a bank leaves the kit's pad note map (Track::pad_notes) as it is: the map is the whole kit's, all
+    // 128 pads, and a bank file keeps none.
     KitImport result;
     std::array<int, std::tuple_size_v<decltype(from.samples)>> mapped;
     mapped.fill(-2); // -2 not asked yet
@@ -87,6 +90,8 @@ KitImport import_bank(const BankFile& from, unsigned bank, Track& into, const st
 
 KitImport import_kit_bank(const Project& from, unsigned track, unsigned from_bank, unsigned bank, Track& into,
                           const std::function<int(const SampleRef&)>& slot_for) {
+    // Found OS 0.9: a bank of a kit leaves this kit's pad note map (Track::pad_notes) as it is: the map is the whole
+    // kit's, all 128 pads, so one bank of another kit's does not come with it (WHOLE KIT, import_kit(), takes it).
     KitImport result;
     const auto& src = from.tracks[track % track_count];
     std::array<int, sample_slots> mapped;
