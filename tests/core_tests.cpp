@@ -9,6 +9,7 @@
 #include "melodee/model/slice_banks.h"
 #include "melodee/model/slice_hits.h"
 #include "melodee/engine/macros.h"
+#include <set>
 #include <sstream>
 #include <fstream>
 #include <filesystem>
@@ -1464,7 +1465,7 @@ void kept_punches() {
         auto bank = std::make_unique<PatternBank>();
         auto& pattern = bank->at[0][0];
         pattern.length = 768;
-        pattern.punches = {{700, 60, uint8_t(PunchKind::High), 255, 100, 2, 1}};
+        pattern.punches = {{700, 60, uint8_t(PunchKind::Phone), 255, 100, 2, 1}};
         auto host = kept_host(*project, *bank);
         std::vector<int32_t> out(256);
         host->send({Command::Type::Play});
@@ -1553,7 +1554,7 @@ void kept_punches() {
         auto project = std::make_unique<Project>();
         auto bank = std::make_unique<PatternBank>();
         bank->at[0][0].length = 768;
-        bank->at[0][0].punches = {{700, 60, uint8_t(PunchKind::High), 255, 100, 2, 1}};
+        bank->at[0][0].punches = {{700, 60, uint8_t(PunchKind::Phone), 255, 100, 2, 1}};
         auto host = kept_host(*project, *bank);
         std::vector<int32_t> out(256);
         host->send({Command::Type::Play});
@@ -1580,7 +1581,7 @@ void kept_punches() {
         auto project = std::make_unique<Project>();
         auto bank = std::make_unique<PatternBank>();
         bank->at[0][0].length = 768;
-        bank->at[0][0].punches = {{96, 600, uint8_t(PunchKind::High), 255, 100, 2, 1}};
+        bank->at[0][0].punches = {{96, 600, uint8_t(PunchKind::Phone), 255, 100, 2, 1}};
         auto host = kept_host(*project, *bank);
         std::vector<int32_t> out(256);
         host->send({Command::Type::Play});
@@ -1620,6 +1621,10 @@ void punches() {
         CHECK(peak < 3);
         punch.stop();
         for (unsigned b = 0; b < 40; ++b) block(); // the 60 ms fade and then some
+        if (punch.rings()) { // Found OS 0.9.2: Echo and Delay ring on, their repeats dying away by themselves within 20 s
+            CHECK(punch.active() && punch.ringing_now());
+            for (unsigned b = 0; b < 7000 && punch.active(); ++b) block();
+        }
         CHECK(!punch.active());
         block();
         for (unsigned f = 0; f < 128; ++f) CHECK(l[f] == signal(at - 128 + f)); // dry again, exactly
@@ -2087,9 +2092,9 @@ void pad_fx_and_flex() {
             CHECK(pad_fx_defaults[m][n] == (pi.label ? pi.initial : 0));
         }
     CHECK(std::string(mpc_pad_fx(0).name) == "Half Speed" && std::string(mpc_pad_fx(15).name) == "Reverb");
-    CHECK(punch_on_pad(2, 0) == int(PunchKind::HalfSpeed) && punch_on_pad(2, 15) == int(PunchKind::Reverb));
-    CHECK(punch_on_pad(0, 3) == int(PunchKind::Loop32) && punch_on_pad(1, 10) == int(PunchKind::Vinyl));
-    CHECK(punch_on_pad(1, 11) == int(PunchKind::Backspin) && punch_on_pad(1, 14) == int(PunchKind::Pump) && punch_on_pad(1, 15) == -1);
+    // Found OS 0.9.2: the banks are TIME and TONE, pads 1-12, the top row dark.
+    CHECK(punch_on_pad(0, 0) == int(PunchKind::Loop4) && punch_on_pad(0, 11) == int(PunchKind::PadEcho) && punch_on_pad(0, 12) == -1);
+    CHECK(punch_on_pad(1, 0) == int(PunchKind::SweepDown) && punch_on_pad(1, 11) == int(PunchKind::PadDelay) && punch_on_pad(1, 15) == -1);
     CHECK(std::string(flex_beat(0).name) == "Empty");
     for (unsigned n = 1; n < flex_pads; ++n) CHECK(unsigned(flex_beat(n).kind) < punch_count);
 
@@ -2189,6 +2194,287 @@ void pad_fx_and_flex() {
         for (size_t n = 0; n + 4 <= bytes.size(); ++n) if (std::memcmp(&bytes[n], "PFXP", 4) == 0) std::memcpy(&bytes[n], "XXXX", 4);
         auto old = std::make_unique<Project>();
         CHECK(load_project(bytes, *old, *patterns).empty() && old->pad_fx_params == pad_fx_defaults && old->flex.quantize);
+    }
+}
+
+// Found OS 0.9.2 (Worn PK, 2026-11-29): Pad FX's TIME and TONE. Each punch-in's K1-K3 are its own and the project's;
+// a kept punch keeps the settings it was played with; an older project's kept punches of kinds no longer on the pads
+// stay in their pattern, unplayed; K3's MIX is the amount; Echo and Delay ring on after they are let go.
+void found_pad_fx() {
+    // The table: twelve a bank on pads 1-12, every one once, the top row dark; a few start values as knobs.json shows
+    // them (the app's --melodee-padfx-table against the JSON itself: tests/test_found.py).
+    std::set<int> kinds;
+    for (unsigned b = 0; b < punch_banks; ++b)
+        for (unsigned pad = 0; pad < 16; ++pad) {
+            const int k = punch_on_pad(b, pad);
+            if (pad >= 12) { CHECK(k == -1); continue; }
+            CHECK(k >= 0 && pad_fx_slot(unsigned(k)) == int(b * 12 + pad) && pad_fx_at(b * 12 + pad).kind == PunchKind(k));
+            kinds.insert(k);
+        }
+    CHECK(kinds.size() == pad_fx_count);
+    CHECK(std::string(punch_bank_name(0)) == "TIME" && std::string(punch_bank_name(1)) == "TONE");
+    auto shown = [](PunchKind k, unsigned q, int v) { auto s = pad_fx_show(k, q, v); return s.value + (s.unit.empty() ? "" : " " + s.unit); };
+    CHECK(shown(PunchKind::Low, 0, 46) == "400 Hz" && shown(PunchKind::Low, 0, 0) == "100 Hz" && shown(PunchKind::Low, 0, 100) == "2 kHz");
+    CHECK(shown(PunchKind::Phone, 0, 65) == "1.6 kHz" && shown(PunchKind::Vinyl, 1, 51) == "3.5 kHz" && shown(PunchKind::Vinyl, 0, 0) == "None");
+    CHECK(shown(PunchKind::PadLoFi, 1, 40) == "2.8 kHz" && shown(PunchKind::PadChorus, 0, 120) == "1.2 Hz" && shown(PunchKind::TapeStop, 0, 2) == "2 bars");
+    CHECK(shown(PunchKind::PadDelay, 0, 5) == "1/8D" && shown(PunchKind::Drive, 0, 12) == "+12 dB" && shown(PunchKind::PitchDown, 0, 12) == "12 st");
+    CHECK(std::string(punch_title(PunchKind::Loop4)) == "Loop 1/4" && std::string(punch_title(PunchKind::TapeStop)) == "Tape stop");
+
+    // The project: TIME first, every punch-in at its start; a save keeps the bank, the settings and a kept punch's own,
+    // and a kept punch of a kind no longer on the pads as it was.
+    {
+        auto project = std::make_unique<Project>();
+        auto bank = std::make_unique<PatternBank>();
+        CHECK(project->pad_fx_bank == 0 && project->pad_fx_settings == pad_fx_starts);
+        project->pad_fx_bank = 1;
+        project->pad_fx_settings[23] = {0, 1, 40}; // Delay 1/1, Dub, SEND 40
+        PatternPunch kept {0, 96, uint8_t(PunchKind::Bitcrush), 255, 100, 2, 0};
+        kept.settings = {2, 0, 30}; kept.own = true;
+        PatternPunch gone {96, 96, uint8_t(PunchKind::Gate), 255, 100, 2, 1};
+        bank->at[0][0].punches = {kept, gone};
+        std::strcpy(project->samples.edit(0).path, "/x.wav");
+        auto back = std::make_unique<Project>();
+        auto back_bank = std::make_unique<PatternBank>();
+        CHECK(load_project(save_project(*project, *bank), *back, *back_bank).empty());
+        CHECK(back->pad_fx_bank == 1 && back->pad_fx_settings == project->pad_fx_settings);
+        CHECK(back_bank->at[0][0].punches == bank->at[0][0].punches && back_bank->at[0][0].punches[0].settings[2] == 30);
+    }
+
+    // An older project, written by Found OS 0.9.1's own code (tests/fixtures/pad-fx-0.9.1.mlp, from core 2a57b20:
+    // Melodee 2 in view, depth 64, snap 1/32 and tail Ring, the MPC Delay's K1-K3 changed, and on track 1's first
+    // pattern kept Low, Gate, Melodee's Echo and the MPC's Half Speed a beat apart): it opens on TIME with every
+    // punch-in at its start values; what it held is read as it was and written back the same; its kept punches stay,
+    // none with settings of its own; played, only Low sounds.
+    {
+        std::ifstream in("tests/fixtures/pad-fx-0.9.1.mlp", std::ios::binary);
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(bytes.size() == 4956);
+        auto older = std::make_unique<Project>();
+        auto bank = std::make_unique<PatternBank>();
+        CHECK(load_project(bytes, *older, *bank).empty());
+        CHECK(older->pad_fx_bank == 0 && older->pad_fx_settings == pad_fx_starts);
+        CHECK(older->punch_bank == 1 && older->punch_depth == 64 && older->punch_snap == 3 && older->punch_tail == 2 && older->pad_fx_params[14][1] == 80);
+        const auto kept = bank->at[0][0].punches;
+        CHECK(kept.size() == 4 && kept[0].kind == uint8_t(PunchKind::Low) && kept[1].kind == uint8_t(PunchKind::Gate) &&
+              kept[2].kind == uint8_t(PunchKind::Echo) && kept[3].kind == uint8_t(PunchKind::HalfSpeed));
+        CHECK(std::none_of(kept.begin(), kept.end(), [](const PatternPunch& e) { return e.own; }));
+        CHECK(kept[0].depth == 80 && kept[2].target == 0 && kept[2].snap == 1 && kept[2].tail == 2);
+        auto again = std::make_unique<Project>();
+        auto again_bank = std::make_unique<PatternBank>();
+        CHECK(load_project(save_project(*older, *bank), *again, *again_bank).empty());
+        CHECK(again_bank->at[0][0].punches == kept && again->punch_bank == 1 && again->punch_depth == 64 && again->pad_fx_params == older->pad_fx_params);
+        synth(older->tracks[0], 0);
+        older->tempo = 1200;
+        auto host = std::make_unique<EngineHost>();
+        host->load(*older, *bank);
+        tones_for(*host, *older);
+        std::vector<int32_t> out(256);
+        host->send({Command::Type::Play});
+        const uint32_t quarter = older->bar_ticks() / 4;
+        std::array<bool, 4> heard {};
+        for (unsigned b = 0; b < 700 && host->ticks() < 4 * quarter; ++b) {
+            host->render(out.data(), 128, 1);
+            const uint32_t t = host->ticks();
+            if (host->kept_punches() && t % quarter > 4 && t % quarter < quarter / 2 - 4) heard[t / quarter % 4] = true;
+        }
+        CHECK(heard[0] && !heard[1] && !heard[2] && !heard[3]);
+    }
+
+    // Found OS 0.9.3: a project written by 0.9.2-test's own code (tests/fixtures/pad-fx-0.9.2.mlp: TONE in view,
+    // Cassette at Seasick and WEAR 70 with no WOBBLE yet, Vinyl's settings changed, and on track 1's first pattern kept
+    // Vinyl, Cassette and Low, a beat apart, each with the settings it played with): it opens on TONE with Cassette's
+    // WOBBLE at its start (67%) and the rest as saved; the kept Cassette gets WOBBLE 67% too; the kept Vinyl stays as it
+    // was (Vinyl left the banks) and, played, does not sound while Cassette and Low do.
+    {
+        std::ifstream in("tests/fixtures/pad-fx-0.9.2.mlp", std::ios::binary);
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(bytes.size() == 5155);
+        auto older = std::make_unique<Project>();
+        auto bank = std::make_unique<PatternBank>();
+        CHECK(load_project(bytes, *older, *bank).empty());
+        const int cassette = pad_fx_slot(unsigned(PunchKind::Cassette));
+        CHECK(cassette == 19 && older->pad_fx_bank == 1);
+        CHECK(older->pad_fx_settings[size_t(cassette)] == (std::array<int16_t, 3> {1, 67, 70}));
+        const auto kept = bank->at[0][0].punches;
+        CHECK(kept.size() == 3 && kept[0].kind == uint8_t(PunchKind::Vinyl) && kept[0].own && kept[0].settings == (std::array<int16_t, 3> {40, 30, 80}));
+        CHECK(kept[1].kind == uint8_t(PunchKind::Cassette) && kept[1].settings == (std::array<int16_t, 3> {2, 67, 90}));
+        CHECK(kept[2].kind == uint8_t(PunchKind::Low) && kept[2].settings == (std::array<int16_t, 3> {30, 1, 100}));
+        auto again = std::make_unique<Project>();
+        auto again_bank = std::make_unique<PatternBank>();
+        CHECK(load_project(save_project(*older, *bank), *again, *again_bank).empty() && again_bank->at[0][0].punches == kept &&
+              again->pad_fx_settings == older->pad_fx_settings);
+        synth(older->tracks[0], 0);
+        older->tempo = 1200;
+        auto host = std::make_unique<EngineHost>();
+        host->load(*older, *bank);
+        tones_for(*host, *older);
+        std::vector<int32_t> out(256);
+        host->send({Command::Type::Play});
+        const uint32_t quarter = older->bar_ticks() / 4;
+        std::array<bool, 4> heard {};
+        for (unsigned b = 0; b < 700 && host->ticks() < 4 * quarter; ++b) {
+            host->render(out.data(), 128, 1);
+            const uint32_t t = host->ticks();
+            if (host->kept_punches() && t % quarter > 4 && t % quarter < quarter / 2 - 4) heard[t / quarter % 4] = true;
+        }
+        CHECK(!heard[0] && heard[1] && heard[2] && !heard[3]);
+    }
+
+    // Found OS 0.9.3, Cassette's WOBBLE, measured from sines through it at WEAR 100: the pitch's swing (a 1 kHz sine,
+    // each period's length between rising zero crossings) and the moving delay (a 10 Hz sine, each output crossing
+    // against the input's), over five of Tape's and Flutter's wows (8.33 s) or nine of Seasick's (8.18 s).
+    {
+        static const char* const warbles[] {"Tape", "Seasick", "Flutter"};
+        static const float wows[3][4] {{0.6f, 410, 6, 27}, {1.1f, 450, 6, 20}, {0.6f, 150, 9, 35}}; // punch_fm1.cpp's
+        for (unsigned w = 0; w < 3; ++w)
+            for (int wobble : {0, 33, 67, 100}) {
+                const double seconds = w == 1 ? 9 / 1.1 : 5 / 0.6;
+                auto run = [&](double hz, std::vector<double>& crossings_in, std::vector<double>& crossings_out) {
+                    Punch punch;
+                    std::array<int16_t, 3> v {int16_t(w), int16_t(wobble), 100};
+                    punch.start(PunchKind::Cassette, 1, 88200, 88200 / 16, 0, v.data());
+                    std::vector<float> l(1), r(1);
+                    float last_in = 0, last_out = 0;
+                    const unsigned settle = 22050, frames = settle + unsigned(seconds * 44100);
+                    for (unsigned n = 0; n < frames; ++n) {
+                        const float x = float(0.25 * std::sin(2 * M_PI * hz * n / 44100.0));
+                        l[0] = r[0] = x;
+                        punch.process(l.data(), r.data(), 1);
+                        if (n > settle) {
+                            if (last_in < 0 && x >= 0) crossings_in.push_back(n - 1 + last_in / (last_in - x));
+                            if (last_out < 0 && l[0] >= 0) crossings_out.push_back(n - 1 + last_out / (last_out - l[0]));
+                        }
+                        last_in = x; last_out = l[0];
+                    }
+                };
+                std::vector<double> in_k, out_k, in_s, out_s;
+                run(1000, in_k, out_k);
+                double up = -1e9, down = 1e9;
+                for (size_t n = 1; n < out_k.size(); ++n) {
+                    const double cents = 1200 * std::log2(44.1 / (out_k[n] - out_k[n - 1]));
+                    up = std::max(up, cents); down = std::min(down, cents);
+                }
+                run(10, in_s, out_s);
+                double most = 0, least = 1e9, sum = 0;
+                unsigned count = 0;
+                for (double o : out_s) {
+                    double before = -1;
+                    for (double i : in_s) if (i <= o) before = i;
+                    if (before < 0) continue;
+                    const double ms = (o - before) / 44.1;
+                    most = std::max(most, ms); least = std::min(least, ms); sum += ms; ++count;
+                }
+                const double mean = count ? sum / count : 0, m = std::clamp(wobble, 0, 100) * 3.0 / 100;
+                const double wow = wows[w][1] * m, flutter = wows[w][3] * m, base_ms = (1.1 * (wow + flutter) + 8) / 44.1;
+                const double bend = (wow * 2 * M_PI * wows[w][0] + flutter * 2 * M_PI * wows[w][2]) / 44100; // the most the delay moves a frame
+                std::printf("CASSETTE %-7s WOBBLE %3d%%: pitch %+6.1f / %+6.1f cents (at most %+6.1f / %+6.1f), delay %5.2f ms (%5.2f to %5.2f; "
+                            "set %5.2f, swing +-%5.2f)\n", warbles[w], wobble, up, down, 1200 * std::log2(1 + bend), 1200 * std::log2(1 - bend), mean,
+                            least, most, base_ms, (wow + flutter) / 44.1);
+                CHECK(std::fabs(mean - base_ms) < std::max(0.3, 0.05 * base_ms)); // the delay sits where the swing needs it
+                if (!wobble) CHECK(up < 2 && down > -2 && most - least < 0.2);   // no warble, nothing moves
+                else CHECK(up > 0.8 * 1200 * std::log2(1 + bend) && up < 1.05 * 1200 * std::log2(1 + bend) + 2 && least > 0.05);
+            }
+    }
+
+    // Found OS 0.9.3, Reverb: let go, its wash rings on and falls at least 10 dB a second (at its longest DECAY, 6 s,
+    // Bright: its combs alone would fall exactly 10), and stops by itself; held, it gives the sound back whole beside it.
+    for (int decay : {5, 20, 60}) {
+        Punch punch;
+        std::array<int16_t, 3> v {int16_t(decay), 2, 100};
+        punch.start(PunchKind::PadReverb, 1, 88200, 88200 / 16, 0, v.data());
+        std::vector<float> l(128), r(128);
+        uint32_t seed = 1;
+        auto noise = [&] { seed = seed * 1664525u + 1013904223u; return float(int32_t(seed)) * (0.25f / 2147483648.0f); };
+        for (unsigned b = 0; b < 3 * 44100 / 128; ++b) { for (unsigned f = 0; f < 128; ++f) l[f] = r[f] = noise(); punch.process(l.data(), r.data(), 128); }
+        punch.stop();
+        std::vector<double> level; // each second after the release, dB
+        double sum = 0, first = 0;
+        unsigned frames = 0, after = 0;
+        for (unsigned b = 0; b < 20 * 44100 / 128; ++b) {
+            std::fill(l.begin(), l.end(), 0.0f); std::fill(r.begin(), r.end(), 0.0f);
+            punch.process(l.data(), r.data(), 128);
+            for (unsigned f = 0; f < 128; ++f, ++after) {
+                const double e = double(l[f]) * l[f] + double(r[f]) * r[f];
+                if (after < 4410) first += e;
+                sum += e;
+                if (++frames == 44100) { level.push_back(10 * std::log10(sum / 88200 + 1e-30)); sum = 0; frames = 0; }
+            }
+        }
+        const double first_db = 10 * std::log10(first / 8820 + 1e-30); // its first 100 ms
+        CHECK(!punch.ringing_now() && !punch.active() && first_db > -60); // it rang on, then stopped by itself
+        double slowest = 1e9;
+        for (size_t n = 1; n < level.size() && level[n] > -110; ++n) slowest = std::min(slowest, level[n - 1] - level[n]);
+        if (slowest < 1e8) std::printf("REVERB DECAY %.1f s: %.1f dBFS its first 100 ms after letting go, then at slowest %.1f dB a second\n", decay / 10.0, first_db, slowest);
+        else std::printf("REVERB DECAY %.1f s: %.1f dBFS its first 100 ms after letting go, then silent within the first second\n", decay / 10.0, first_db);
+        CHECK(slowest >= 10);
+    }
+
+    const double bar = 88200;
+    auto signal = [](unsigned n) { uint32_t h = n * 2654435761u; return (int32_t(h) >> 8) / 8388608.0f * 0.5f; };
+    // K3's MIX is the amount: Bitcrush at MIX 0 passes the sound exactly; turned to 100 while held, every sample is
+    // on its grit's steps (Medium: an eighth).
+    {
+        Punch punch;
+        std::array<int16_t, 3> v {1, 0, 0};
+        punch.start(PunchKind::Bitcrush, 1, bar, bar / 16, 0, v.data());
+        std::vector<float> l(1), r(1);
+        float worst = 0;
+        unsigned at = 0;
+        for (; at < 2000; ++at) { l[0] = r[0] = signal(at); punch.process(l.data(), r.data(), 1); worst = std::max(worst, std::fabs(l[0] - signal(at))); }
+        CHECK(worst == 0);
+        v[2] = 100;
+        punch.set_params(v.data());
+        float off_step = 0;
+        for (; at < 6000; ++at) {
+            l[0] = r[0] = signal(at); punch.process(l.data(), r.data(), 1);
+            if (at > 4000) off_step = std::max(off_step, std::fabs(l[0] - std::round(l[0] / 0.125f) * 0.125f));
+        }
+        CHECK(off_step < 1e-6f);
+    }
+    // Echo, let go, rings on: an impulse comes back a TIME later (1/4, half a second at 120), quieter each time, after
+    // the key is up; then it stops by itself.
+    {
+        Punch punch;
+        std::array<int16_t, 3> v {2, 55, 100};
+        punch.start(PunchKind::PadEcho, 1, bar, bar / 16, 0, v.data());
+        std::vector<float> l(1), r(1), out;
+        for (unsigned at = 0; at < 30 * 22050; ++at) {
+            l[0] = r[0] = at == 200 ? 1.0f : 0.0f;
+            if (at == 1000) punch.stop();
+            punch.process(l.data(), r.data(), 1);
+            out.push_back(l[0]);
+        }
+        const unsigned d = 22050;
+        CHECK(!punch.active() && !punch.on());
+        CHECK(peak_of(out, 200 + d - 50, 200 + d + 50) > 0.2f && peak_of(out, 200 + 2 * d - 50, 200 + 2 * d + 50) > 0.05f);
+        CHECK(peak_of(out, 200 + 2 * d - 50, 200 + 2 * d + 50) < peak_of(out, 200 + d - 50, 200 + d + 50));
+    }
+    // The host: a press on the slot an Echo rings in takes another Live, so the repeats ring on.
+    {
+        auto host = std::make_unique<EngineHost>();
+        auto project = std::make_unique<Project>();
+        auto patterns = std::make_unique<PatternBank>();
+        host->load(*project, *patterns);
+        std::vector<int32_t> out(256);
+        Command on {Command::Type::PunchOn, 255, uint8_t(2 | 0 << 4 | 64), uint16_t(PunchKind::PadEcho), 100};
+        on.position = 1;
+        host->send(on);
+        host->render(out.data(), 128, 1);
+        Command off {Command::Type::PunchOff, 255};
+        off.position = 1;
+        host->send(off);
+        host->render(out.data(), 128, 1);
+        CHECK(host->live_ringing() && host->live_punches() == 0);
+        Command loop {Command::Type::PunchOn, 255, uint8_t(2 | 64), uint16_t(PunchKind::Loop8), 100};
+        loop.position = 1;
+        host->send(loop);
+        host->render(out.data(), 128, 1);
+        CHECK(host->live_ringing() && host->live_punches() == 1);
+        // PunchSetting: the punch-in's setting from now, held to its range.
+        host->send({Command::Type::PunchSetting, 0, 2, uint16_t(PunchKind::Loop8), 250});
+        host->render(out.data(), 128, 1);
+        host->send({Command::Type::PunchOff, 254});
+        host->render(out.data(), 128, 1);
     }
 }
 
@@ -10455,6 +10741,7 @@ int main() {
     rate_constants();
     mtc_in();
     pad_fx_and_flex();
+    found_pad_fx();
     onset_hits();
     sample_roots();
     beat_grid();

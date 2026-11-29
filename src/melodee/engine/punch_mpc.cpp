@@ -45,7 +45,8 @@ void Punch::begin_mpc() {
     switch (kind) {
     case K::BeatRepeat: loop = bar * pad_fx_divisions[std::clamp<int>(param[0], 0, 7)]; break;
     case K::RevStepper: loop = bar * pad_fx_divisions[std::clamp<int>(param[0], 0, 7)]; break;
-    case K::Reverb: {
+    case K::Reverb: case K::PadReverb: {
+        comb_for = -1; hold[0] = hold[1] = 0; // Found OS 0.9.3's: its DECAY and TONE worked out at the first frame, its send's low cut empty
         std::fill(left.get(), left.get() + reverb_floats, 0.0f);
         std::fill(right.get(), right.get() + reverb_floats, 0.0f);
         static const unsigned combs[] {1116, 1188, 1277, 1356}, passes[] {556, 441};
@@ -74,27 +75,31 @@ void Punch::mpc(float dry_l, float dry_r, float& wet_l, float& wet_r, double sin
         wet_l = dry_l + (wet_l - dry_l) * mix; wet_r = dry_r + (wet_r - dry_r) * mix;
         break;
     }
-    case K::Chorus: case K::Flanger: { // a modulated delay on the history, fed back into it
+    case K::Chorus: case K::Flanger: case K::PadChorus: { // a modulated delay on the history, fed back into it
+        // Found OS 0.9.2's Chorus: SPEED and WIDTH as the MPC's RATE and DEPTH, its FEEDBACK held at the MPC's 20%.
         phase += param[0] / 100.0 / fs(); phase -= std::floor(phase);
-        bool chorus = kind == K::Chorus;
+        bool chorus = kind != K::Flanger;
         double base = (chorus ? 0.012 : 0.0015) * fs(), depth = (chorus ? 0.006 : 0.004) * fs() * pct(1);
         double back_l = base + depth * (0.5 + 0.5 * std::sin(two_pi * phase));
         double back_r = base + depth * (0.5 + 0.5 * std::sin(two_pi * (phase + 0.25)));
         float ml = read(left.get(), back_l), mr = read(right.get(), back_r);
-        float fb = pct(2) * 0.85f;
+        float fb = (kind == K::PadChorus ? 0.2f : pct(2)) * 0.85f;
         left[write] = dry_l + ml * fb; right[write] = dry_r + mr * fb;
         wet_l = (dry_l + ml) * 0.6f; wet_r = (dry_r + mr) * 0.6f;
         break;
     }
-    case K::Phaser: { // six allpass stages a side swept by an LFO at SPEED over RANGE, fed back
-        phase += 1.0 / (bar * pad_fx_speeds[std::clamp<int>(param[1], 0, 10)]); phase -= std::floor(phase);
+    case K::Phaser: case K::PadPhaser: { // six allpass stages a side swept by an LFO at SPEED over RANGE, fed back
+        // Found OS 0.9.2's Phaser: SPEED on K1, RANGE as WIDTH on K2, its FEEDBACK held at the MPC's 50%.
+        const bool pad = kind == K::PadPhaser;
+        const float feedback = pad ? 0.5f : pct(0), range = pad ? pct(1) : pct(2);
+        phase += 1.0 / (bar * pad_fx_speeds[std::clamp<int>(param[pad ? 0 : 1], 0, 10)]); phase -= std::floor(phase);
         if (unsigned(age) % 16 == 0) {
             float u = 0.5f + 0.5f * std::sin(two_pi * float(phase));
-            float hz = 200 * std::exp2(pct(2) * 5.5f * u);
+            float hz = 200 * std::exp2(range * 5.5f * u);
             float t = std::tan(dsp::pi * hz / fs());
             st[2] = (t - 1) / (t + 1);
         }
-        float x[2] {dry_l + st[0] * pct(0) * 0.8f, dry_r + st[1] * pct(0) * 0.8f};
+        float x[2] {dry_l + st[0] * feedback * 0.8f, dry_r + st[1] * feedback * 0.8f};
         for (unsigned side = 0; side < 2; ++side)
             for (unsigned n = side * 6; n < side * 6 + 6; ++n) { float y = st[2] * x[side] + ap[n]; ap[n] = x[side] - st[2] * y; x[side] = y; }
         st[0] = x[0]; st[1] = x[1];
@@ -129,7 +134,7 @@ void Punch::mpc(float dry_l, float dry_r, float& wet_l, float& wet_r, double sin
         wet_l *= m; wet_r *= m;
         break;
     }
-    case K::LoFi: { // bits down to BITCRUSH, samples held DECIMATOR long
+    case K::LoFi: case K::PadLoFi: { // bits down to BITCRUSH, samples held DECIMATOR long (0.9.2's LoFi: BITS, RATE, MIX)
         float steps = std::exp2(float(param[0] - 1));
         unsigned every = 1 + unsigned(pct(1) * 39);
         if (dsp::every_model_frames(unsigned(st[0]++), every, per_frame.ratio)) { hold[0] = std::round(dry_l * steps) / steps; hold[1] = std::round(dry_r * steps) / steps; } // every 44.1 kHz frames
@@ -253,22 +258,47 @@ void Punch::mpc(float dry_l, float dry_r, float& wet_l, float& wet_r, double sin
         wet_l = dry_l + dl * 0.7f; wet_r = dry_r + dr * 0.7f;
         break;
     }
-    case K::Reverb: { // predelay, four combs and two allpasses a side, in the history (not written meanwhile)
-        unsigned pre = std::min(pre_room - 1, unsigned(param[0] * fs() / 1000));
-        float feedback = 0.7f + pct(1) * 0.27f, diffuse = 0.3f + pct(2) * 0.4f;
+    // Found OS 0.9.3 (Worn PK, 2026-11-29), PadReverb, TONE's Reverb: the same wash with each comb falling 60 dB in
+    // DECAY (feedback 10^(-3 length / (DECAY rate)), at most 0.971: every loop loses), TONE its damping (Dark 0.6, Warm
+    // 0.4, the MPC's, Bright 0.2), SEND what goes in (ramped on and off over 64 frames, the low end under about 120 Hz
+    // left out of it), a fixed 20 ms predelay and the allpasses at 0.5; the dry stays whole. Let go, it rings on
+    // (Punch::stop_fm1(), ring_frame()).
+    case K::Reverb: case K::PadReverb: { // predelay, four combs and two allpasses a side, in the history (not written meanwhile)
+        const bool pad = kind == K::PadReverb;
+        unsigned pre = std::min(pre_room - 1, unsigned((pad ? 20 : param[0]) * fs() / 1000));
+        float feedback = 0.7f + pct(1) * 0.27f, diffuse = pad ? 0.5f : 0.3f + pct(2) * 0.4f;
+        float damp = per_frame.damp, damp_in = per_frame.damp_in, send = 1;
+        if (pad) {
+            const int key = param[0] * 4 + param[1];
+            if (key != comb_for) {
+                comb_for = key;
+                const double decay = std::clamp<int>(param[0], 5, 60) / 10.0;
+                for (unsigned n = 0; n < 4; ++n) comb_g[n] = float(std::pow(10.0, -3.0 * len[n] / (decay * fs())));
+                static const float damps[] {0.6f, 0.4f, 0.2f};
+                tone_damp = dsp::fall_per_frame(damps[std::clamp<int>(param[1], 0, 2)]);
+                tone_in = 1 - tone_damp;
+            }
+            damp = tone_damp; damp_in = tone_in;
+            const float goal = held ? 1.0f : 0.0f, ramp = 1.0f / float(64 * per_frame.stretch);
+            feed = std::clamp(feed + std::clamp(goal - feed, -ramp, ramp), 0.0f, 1.0f);
+            send = feed * std::clamp<int>(param[2], 0, 100) / 100.0f;
+        }
         float* lines[2] {left.get(), right.get()};
         float in[2] {dry_l, dry_r};
         unsigned w = at[6];
+        float heard = 0;
         for (unsigned side = 0; side < 2; ++side) {
             float* line = lines[side];
-            line[w] = in[side];
+            float x_in = in[side];
+            if (pad) { hold[side] += dsp::step_per_frame(0.017f) * (x_in - hold[side]); x_in = (x_in - hold[side]) * send; }
+            line[w] = x_in;
             float x = line[(w + pre_room - pre) % pre_room] * 0.03f, out = 0;
             for (unsigned n = 0; n < 4; ++n) {
                 float* comb = line + comb_base + n * comb_room;
                 unsigned length = len[n] + side * len[6], i = at[n] % length;
                 float y = comb[i];
-                st[side * 4 + n] = y * per_frame.damp_in + st[side * 4 + n] * per_frame.damp; // damping
-                comb[i] = x + st[side * 4 + n] * feedback;
+                st[side * 4 + n] = y * damp_in + st[side * 4 + n] * damp; // damping
+                comb[i] = x + st[side * 4 + n] * (pad ? comb_g[n] : feedback);
                 out += y;
             }
             for (unsigned n = 0; n < 2; ++n) {
@@ -278,10 +308,12 @@ void Punch::mpc(float dry_l, float dry_r, float& wet_l, float& wet_r, double sin
                 pass[i] = out + b * diffuse;
                 out = y;
             }
-            *io[side] = in[side] + out * 1.5f;
+            heard += std::fabs(out);
+            *io[side] = in[side] + out * 1.5f * (pad ? ring_gain : 1.0f);
         }
         for (unsigned n = 0; n < 6; ++n) ++at[n];
         if (++at[6] >= pre_room) at[6] = 0;
+        if (pad) ring_frame(heard, 2.0 * (len[3] + len[6]) + pre + 64 * per_frame.stretch);
         break;
     }
     // Flex Beat's own.
@@ -295,7 +327,11 @@ void Punch::mpc(float dry_l, float dry_r, float& wet_l, float& wet_r, double sin
         break;
     }
     case K::TranceGate: { // a sixteen-step pattern a bar, the edges smoothed
-        static const uint16_t pattern = 0b1011011010110110;
+        // Found OS 0.9.2, PATTERN (step 1 the lowest bit): A Flex Beat's own; B every 8th's first 16th; C 3-3-2 in
+        // each half bar (steps 1, 2, 4, 5 and 7 open); D the off-beats, two 16ths each. B, C and D are Claude's, for
+        // Worn PK's ear.
+        static const uint16_t patterns[] {0b1011011010110110, 0x5555, 0x5B5B, 0xCCCC};
+        const uint16_t pattern = patterns[std::clamp<int>(param[0], 0, 3)];
         unsigned step = unsigned(std::fmod(since, bar) / (bar / 16)) % 16;
         float target = (pattern >> step) & 1 ? 1.0f : 0.0f;
         st[0] += (target - st[0]) * per_frame.gate;
@@ -305,7 +341,10 @@ void Punch::mpc(float dry_l, float dry_r, float& wet_l, float& wet_r, double sin
     case K::Shuffle: { // half a bar let through, then its eight sixteenths in another order, each faded at its edges
         double piece = loop / 8, edge = std::max(1.0, std::min(seam, piece / 4));
         if (!frozen) { if (since > loop - edge) fade(wet_l, wet_r, (loop - since) / edge); break; }
-        static const unsigned order[8] {0, 2, 1, 3, 6, 4, 7, 5};
+        // Found OS 0.9.2, ORDER: A Flex Beat's own (1 3 2 4 7 5 8 6); B each pair swapped (2 1 4 3 6 5 8 7); C each
+        // odd one twice (1 1 3 3 5 5 7 8); D back to front (8 7 6 5 4 3 2 1). B, C and D are Claude's, for Worn PK's ear.
+        static const unsigned orders[4][8] {{0, 2, 1, 3, 6, 4, 7, 5}, {1, 0, 3, 2, 5, 4, 7, 6}, {0, 0, 2, 2, 4, 4, 6, 7}, {7, 6, 5, 4, 3, 2, 1, 0}};
+        const unsigned* order = orders[std::clamp<int>(param[0], 0, 3)];
         double after = since - loop, in = std::fmod(after, loop);
         unsigned n = unsigned(in / piece) % 8;
         double within = std::fmod(in, piece), from = order[n] * piece + within;

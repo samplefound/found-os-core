@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/engine/punch.h"
+#include "melodee/engine/pad_fx_info.h"
 #include <algorithm>
 #include <cmath>
 
@@ -12,22 +13,35 @@ const char* punch_name(PunchKind kind) {
                                 "SWEEP DN", "SWEEP UP", "RING", "FLANGE", "DRIVE", "PAN", "TREMOLO", "DOWNER", "UPPER", "SCRATCH", "VINYL",
                                 "HALF SPEED", "CHORUS", "FLANGER", "PHASER", "COMB", "LP FILTER", "HP FILTER", "BP FILTER", "RING MOD",
                                 "LOFI", "COLOR", "GRANULATOR", "BEAT REPEAT", "REV STEPPER", "DELAY", "REVERB",
-                                "BACKSPIN", "TRANCE GATE", "SHUFFLE", "PUMP"};
+                                "BACKSPIN", "TRANCE GATE", "SHUFFLE", "PUMP",
+                                "SPIN", "TAPE STOP", "PITCH DOWN", "PITCH UP", "ECHO", "BITCRUSH", "CASSETTE", "CHORUS", "PHASER", "LOFI", "DELAY",
+                                "REVERB"};
+    static_assert(sizeof(names) / sizeof(names[0]) == punch_count, "a name each");
     return names[unsigned(kind) % punch_count];
 }
-const char* punch_title(PunchKind kind) {
-    static const char* names[] {"Loop 4", "Loop 8", "Loop 16", "Loop 32", "Stutter", "Reverse", "Stop", "Half", "Low", "High",
+const char* punch_title(PunchKind kind) { // Found OS 0.9.2: the Loops as Pad FX's TIME bank names them
+    static const char* names[] {"Loop 1/4", "Loop 1/8", "Loop 1/16", "Loop 32", "Stutter", "Reverse", "Stop", "Half", "Low", "High",
                                 "Phone", "Crush", "Alias", "Gate", "Echo", "Wobble",
                                 "Sweep down", "Sweep up", "Ring", "Flange", "Drive", "Pan", "Tremolo", "Downer", "Upper", "Scratch", "Vinyl",
                                 "Half Speed", "Chorus", "Flanger", "Phaser", "Comb Filter", "LP Filter", "HP Filter", "BP Filter", "Ring Mod",
                                 "LoFi", "Color", "Granulator", "Beat Repeat", "Rev Stepper", "Delay", "Reverb",
-                                "Backspin", "Trance Gate", "Shuffle", "Pump"};
+                                "Backspin", "Trance Gate", "Shuffle", "Pump",
+                                "Spin", "Tape stop", "Pitch down", "Pitch up", "Echo", "Bitcrush", "Cassette", "Chorus", "Phaser", "LoFi", "Delay",
+                                "Reverb"};
+    static_assert(sizeof(names) / sizeof(names[0]) == punch_count, "a title each");
     return names[unsigned(kind) % punch_count];
 }
 
 void Punch::clear() {
     fresh = 0; // read() hears nothing older than this
     held = frozen = false; fading = 0;
+    ringing = false; feed = 0;
+}
+
+// Found OS 0.9.2: K3 as the share heard, on a punch-in whose K3 is MIX (pad_fx_info.cpp); else all of it.
+float Punch::mix_target() const {
+    const auto& pi = pad_fx_of(kind).params[2];
+    return pi.label && pi.label[0] == 'M' && pi.label[1] == 'I' && pi.label[2] == 'X' ? std::clamp<int>(param[2], 0, 100) / 100.0f : 1.0f;
 }
 
 void Punch::start(PunchKind k, float d, double bar_samples, double grid_samples, unsigned tail_mode, const int16_t* values) {
@@ -44,15 +58,20 @@ void Punch::start(PunchKind k, float d, double bar_samples, double grid_samples,
         pf.ratio = dsp::rate_ratio();
     }
     s1[0] = s1[1] = s2[0] = s2[1] = 0;
+    mix_now = mix_target();
+    ringing = false; feed = 0; ring_gain = 1; ring_fall = 1; ring_quiet = 0;
     switch (k) {
     case PunchKind::Loop4: loop = bar / 4; break;
     case PunchKind::Loop8: loop = bar / 8; break;
     case PunchKind::Loop16: loop = bar / 16; break;
-    case PunchKind::Loop32: case PunchKind::Stutter: loop = bar / 32; break;
-    case PunchKind::Reverse: case PunchKind::Shuffle: loop = bar / 2; break;
+    case PunchKind::Loop32: loop = bar / 32; break;
+    case PunchKind::Stutter: loop = bar / (16u << std::clamp<int>(param[0], 0, 2)); break; // SIZE: 1/16, 1/32, 1/64
+    case PunchKind::Reverse: loop = bar / (8u >> std::clamp<int>(param[0], 0, 2)); break;  // LENGTH: 1/8, 1/4, 1/2 bar
+    case PunchKind::Shuffle: loop = bar / 2; break;
     default: loop = grid; break;
     }
-    if (punch_is_mpc(k) || k >= PunchKind::Backspin) begin_mpc(); // may set its own loop
+    if (punch_is_mpc(k) || (k >= PunchKind::Backspin && k <= PunchKind::Pump) || pad_kind() || k == PunchKind::PadReverb) begin_mpc(); // may set its own loop
+    if (fm1_kind()) begin_fm1();
     loop = std::clamp(loop, 64.0, double(history - 2));
     // A repeat's turn crossfades into what came a loop before the slice's start: the history must still hold it.
     seam = std::min(seam_frames(loop), double(history - 2) - loop);
@@ -66,6 +85,7 @@ void Punch::start(PunchKind k, float d, double bar_samples, double grid_samples,
 void Punch::stop() {
     if (!held) return;
     held = false;
+    if (rings()) { stop_fm1(); return; } // Found OS 0.9.2: Echo and Delay ring on, 0.9.3 Reverb too (punch_fm1.cpp)
     fading = 1;
 }
 
@@ -98,8 +118,10 @@ void Punch::process(float* l, float* r, unsigned frames) {
     if (!left) return;
     // Silent all block (neither held nor fading: nothing below moves `held`, `fading` or `begun` while it is): the
     // sound passes untouched and the history only records it, a block at a time instead of a frame at a time.
-    if ((held ? depth * float(std::min(1.0, double(begun + 1) / ease_in)) : fading * depth) <= 0) {
+    const float mix_goal = mix_target();
+    if ((held ? depth * mix_goal * float(std::min(1.0, double(begun + 1) / ease_in)) : ringing ? depth : fading * depth * mix_now) <= 0) {
         frozen = false;
+        mix_now = mix_goal;
         for (unsigned f = 0; f < frames;) {
             unsigned n = std::min(frames - f, history - write);
             std::copy(l + f, l + f + n, left.get() + write);
@@ -111,12 +133,14 @@ void Punch::process(float* l, float* r, unsigned frames) {
         return;
     }
     constexpr float two_pi = 2 * dsp::pi;
+    const float mix_step = 1 - std::exp(-1 / (0.005f * dsp::sample_rate())); // K3's MIX glides over about 5 ms
     const bool guarded = runaway_guard_on.load(std::memory_order_relaxed);
     if (guarded && watch.wants_input()) watch.hear(l, r, frames, dsp::sample_rate());
     for (unsigned f = 0; f < frames; ++f) {
         float dry_l = l[f], dry_r = r[f];
         // Held, it comes in over seam_seconds (a filter or a crusher switched in at once would step); let go, it fades.
-        float amount = held ? depth * float(std::min(1.0, double(begun + 1) / ease_in)) : fading * depth;
+        mix_now = std::fabs(mix_goal - mix_now) < 1e-3f ? mix_goal : mix_now + (mix_goal - mix_now) * mix_step;
+        float amount = held ? depth * mix_now * float(std::min(1.0, double(begun + 1) / ease_in)) : ringing ? depth : fading * depth * mix_now;
         if (amount <= 0 && frozen) frozen = false; // the release is over: the history runs again
         if (amount > 0 && repeats() && !frozen && double(age) >= loop) frozen = true; // the slice is in
         bool lines = own_lines() && amount > 0; // Reverb: the history is its lines meanwhile
@@ -134,11 +158,12 @@ void Punch::process(float* l, float* r, unsigned frames) {
             case PunchKind::Loop4: case PunchKind::Loop8: case PunchKind::Loop16: case PunchKind::Loop32:
                 forwards(since, wet_l, wet_r);
                 break;
-            case PunchKind::Stutter: { // the slice, a gap as long, the slice again: each edge faded
+            case PunchKind::Stutter: { // the slice, a gap (GAP of the slice: as long at 100%), the slice again: each edge faded
                 if (!frozen) { if (seam >= 1 && since > loop - seam) fade(wet_l, wet_r, (loop - since) / seam); break; }
-                double in = std::fmod(after, loop * 2);
-                if (in < loop) { wet_l = wet_r = 0; break; }
-                double k = in - loop;
+                const double gap = loop * std::clamp<int>(param[1], 0, 100) / 100.0;
+                double in = std::fmod(after, loop + gap);
+                if (in < gap) { wet_l = wet_r = 0; break; }
+                double k = in - gap;
                 replay(loop - k);
                 if (seam >= 1) fade(wet_l, wet_r, std::min(1.0, std::min(k + 1, loop - k) / seam));
                 break;
@@ -181,10 +206,16 @@ void Punch::process(float* l, float* r, unsigned frames) {
             // Filters (a state-variable filter, its cutoff from the kind).
             case PunchKind::Low: case PunchKind::High: case PunchKind::Phone: case PunchKind::Wobble:
             case PunchKind::SweepDown: case PunchKind::SweepUp: {
-                float hz = kind == PunchKind::Low ? 400 : kind == PunchKind::High ? 2500 : kind == PunchKind::Phone ? 1600
+                // Found OS 0.9.2: Low's CUTOFF and Phone's BAND (pad_fx_info.cpp's log scales), the sweeps' SWEEP (the six
+                // octaves over a beat, a bar or two bars), RESO on Low and the sweeps (the FM-1's Q 1.2, 3 or 8).
+                const double sweep = bar * punch_sweep_bars(unsigned(std::clamp<int>(param[0], 0, 2)));
+                float hz = kind == PunchKind::Low ? pad_fx_hertz(kind, 0, param[0]) : kind == PunchKind::High ? 2500
+                    : kind == PunchKind::Phone ? pad_fx_hertz(kind, 0, param[0])
                     : kind == PunchKind::Wobble ? 300 * std::exp2(3 * (0.5f + 0.5f * std::sin(two_pi * float(since / grid))))
-                    : kind == PunchKind::SweepDown ? 12000 * std::exp2(-float(since / bar) * 6) : 120 * std::exp2(float(since / bar) * 6);
-                float g = std::tan(dsp::pi * std::clamp(hz, 30.0f, 18000.0f) / dsp::sample_rate()), k = kind == PunchKind::Phone ? 1.2f : 0.7f;
+                    : kind == PunchKind::SweepDown ? 12000 * std::exp2(-float(since / sweep) * 6) : 120 * std::exp2(float(since / sweep) * 6);
+                const bool resonant = kind == PunchKind::Low || kind == PunchKind::SweepDown || kind == PunchKind::SweepUp;
+                float g = std::tan(dsp::pi * std::clamp(hz, 30.0f, 18000.0f) / dsp::sample_rate());
+                float k = kind == PunchKind::Phone ? 1.2f : resonant ? punch_reso_k(unsigned(std::clamp<int>(param[1], 0, 2))) : 0.7f;
                 float* io[2] {&wet_l, &wet_r};
                 for (unsigned side = 0; side < 2; ++side) {
                     float x = *io[side];
@@ -223,17 +254,34 @@ void Punch::process(float* l, float* r, unsigned frames) {
                 wet_l = (dry_l + read(left.get(), back)) * 0.6f; wet_r = (dry_r + read(right.get(), back)) * 0.6f;
                 break;
             }
-            case PunchKind::Drive: wet_l = dsp::soft_clip(dry_l * 4) * 0.5f; wet_r = dsp::soft_clip(dry_r * 4) * 0.5f; break;
+            case PunchKind::Drive: { // DRIVE of gain into soft clipping, half of it back out (+12 dB: x 4, then half); TYPE
+                // Tube is the MPC Color effect's Tube Amp at that drive: lopsided, its offset taken out
+                const float g = std::pow(10.0f, std::clamp<int>(param[0], 0, 24) / 20.0f), back = 1 / std::sqrt(g);
+                if (param[1] != 1) { wet_l = dsp::soft_clip(dry_l * g) * back; wet_r = dsp::soft_clip(dry_r * g) * back; break; }
+                float* io[2] {&wet_l, &wet_r};
+                for (unsigned side = 0; side < 2; ++side) {
+                    float y = dsp::soft_clip(*io[side] * g * 0.625f + 0.2f) - dsp::soft_clip(0.2f);
+                    s1[side] += (y - s1[side]) * per_frame.dc;
+                    *io[side] = (y - s1[side]) * 1.2f * back;
+                }
+                break;
+            }
             case PunchKind::Vinyl: {
                 uint32_t h = uint32_t(age) * 2654435761u;
                 // As many clicks a second, each heard as loud, at any rate.
-                float crackle = (h >> 24) % 97 == 0 && dsp::kept(seed, per_frame.keep) ? 0.15f * per_frame.click * ((h >> 8 & 1) ? 1 : -1) : 0;
-                float g = std::tan(dsp::pi * 3500 / dsp::sample_rate()) / (1 + std::tan(dsp::pi * 3500 / dsp::sample_rate()));
+                // Found OS 0.9.2: CRACKLE its level (100%: as it was), TOP where the top rolls off (3.5 kHz as it was).
+                const float amount_of = std::clamp<int>(param[0], 0, 100) / 100.0f;
+                float crackle = amount_of > 0 && (h >> 24) % 97 == 0 && dsp::kept(seed, per_frame.keep) ? 0.15f * amount_of * per_frame.click * ((h >> 8 & 1) ? 1 : -1) : 0;
+                const float top = std::tan(dsp::pi * std::min(pad_fx_hertz(kind, 1, param[1]), 0.45f * dsp::sample_rate()) / dsp::sample_rate());
+                float g = top / (1 + top);
                 s1[0] += g * (dry_l - s1[0]); s1[1] += g * (dry_r - s1[1]);
                 wet_l = s1[0] * 0.85f + crackle; wet_r = s1[1] * 0.85f + crackle;
                 break;
             }
-            default: mpc(dry_l, dry_r, wet_l, wet_r, since); break; // the MPC's Pad FX and Flex Beat's own (punch_mpc.cpp)
+            default: // the MPC's Pad FX and Flex Beat's own (punch_mpc.cpp); the FM-1's punch-ins (punch_fm1.cpp)
+                if (fm1_kind()) fm1(dry_l, dry_r, wet_l, wet_r, since);
+                else mpc(dry_l, dry_r, wet_l, wet_r, since);
+                break;
             }
             l[f] = dry_l + (wet_l - dry_l) * amount;
             r[f] = dry_r + (wet_r - dry_r) * amount;
@@ -257,6 +305,7 @@ void Punch::process(float* l, float* r, unsigned frames) {
 float Punch::gain_bound() const {
     auto k_of = [&](unsigned n) { return 2 - 1.9f * std::clamp<int>(param[n], 0, 100) / 100.0f; }; // punch_mpc.cpp's resonance
     switch (kind) {
+    case PunchKind::Low: case PunchKind::SweepDown: case PunchKind::SweepUp: return 1 / punch_reso_k(unsigned(std::clamp<int>(param[1], 0, 2)));
     case PunchKind::LpLfo: case PunchKind::HpLfo: return 1 / k_of(0);
     case PunchKind::BeatRepeat: return param[2] > 0 ? 1 / k_of(2) : 1.0f;
     default: return 1.0f;

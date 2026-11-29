@@ -158,17 +158,27 @@ struct Feel {
 // grid it was played with (`snap`, engine/punch.h punch_snaps) and letting go as it did (`tail`, punch_tails).
 // It ends with its pattern: one held across the loop point is kept in two parts (lay_punch), and the engine never
 // sounds one past the end of the loop playing, however the pattern was shortened since.
+// Found OS 0.9.2: `settings`, its K1-K3 as it was played (`own`); one without them (an older file's, or one written
+// here without) plays with its punch-in's start values (model/pad_fx.h). Kept as KPST beside KEPT.
 struct PatternPunch {
     uint32_t tick = 0, length = sixteenth_ticks;
     uint8_t kind = 0, target = 255, depth = 100, snap = 2, tail = 1;
+    std::array<int16_t, 3> settings {};
+    bool own = false;
     bool operator==(const PatternPunch& o) const {
-        return tick == o.tick && length == o.length && kind == o.kind && target == o.target && depth == o.depth && snap == o.snap && tail == o.tail;
+        return tick == o.tick && length == o.length && kind == o.kind && target == o.target && depth == o.depth && snap == o.snap && tail == o.tail
+            && own == o.own && (!own || settings == o.settings);
     }
 };
 constexpr unsigned max_pattern_punches = 32;
-// A punch as it was heard, in the sequencer's ticks since Play (`until` 0: still sounding); `felt`: its pad's
-// pressure has set its depth (the deepest is kept).
-struct PunchSpan { uint64_t from = 0, until = 0; uint8_t kind = 0, target = 255, depth = 100, snap = 2, tail = 1; bool felt = false; };
+// A punch as it was heard, in the sequencer's ticks since Play (`until` 0: still sounding), with the settings it
+// played with last (Found OS 0.9.2: turned while it sounds, the latest).
+struct PunchSpan {
+    uint64_t from = 0, until = 0;
+    uint8_t kind = 0, target = 255, depth = 100, snap = 2, tail = 1;
+    std::array<int16_t, 3> settings {};
+    bool own = false;
+};
 // A punch laid in a pattern `length` ticks long: one reaching past the end in two parts, up to the end and the rest
 // from the start (the engine carries on from the one into the other), never round to where it began.
 inline void lay_punch(std::vector<PatternPunch>& out, PatternPunch p, uint32_t length) {
@@ -199,6 +209,7 @@ inline std::vector<PatternPunch> heard_punches(const PunchSpan* spans, unsigned 
         p.tick = uint32_t(at);
         p.length = uint32_t(std::clamp<uint64_t>(until - from, 1, length));
         p.kind = spans[n].kind; p.target = spans[n].target; p.depth = spans[n].depth; p.snap = spans[n].snap; p.tail = spans[n].tail;
+        p.settings = spans[n].settings; p.own = spans[n].own;
         lay_punch(out, p, length);
     }
     return out;

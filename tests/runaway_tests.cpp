@@ -398,12 +398,14 @@ bool fx_swings(EffectKind kind) {
     default: return false;
     }
 }
-// While held: the repeats (their slice again and again), Vinyl's crackle, Color's Cassette hiss and Vinyl crackle.
+// While held: the repeats (their slice again and again), Vinyl's crackle (Found OS 0.9.2: only with CRACKLE up), Color's
+// Cassette hiss and Vinyl crackle.
 bool punch_sustains(PunchKind k, const std::array<int16_t, punch_params>& v) {
     switch (k) {
     case PunchKind::Loop4: case PunchKind::Loop8: case PunchKind::Loop16: case PunchKind::Loop32: case PunchKind::Stutter:
-    case PunchKind::Reverse: case PunchKind::BeatRepeat: case PunchKind::RevStepper: case PunchKind::Shuffle: case PunchKind::Vinyl:
+    case PunchKind::Reverse: case PunchKind::BeatRepeat: case PunchKind::RevStepper: case PunchKind::Shuffle:
         return true;
+    case PunchKind::Vinyl: return v[0] > 0;
     case PunchKind::Color: return v[0] == 0 || v[0] == 3;
     default: return false;
     }
@@ -452,6 +454,18 @@ std::vector<Case> all_cases() {
         }
         add("all least", least);
         add("all most", most);
+        // Found OS 0.9.2: every choice of a choice knob (Delay's four characters, Cassette's warbles, Trance Gate's
+        // patterns ...), alone and with the rest at their most, so none is left untried between the ends.
+        for (unsigned q = 0; q < punch_params; ++q) {
+            const auto& p = info.params[q];
+            if (!p.label || p.format != Format::Choice) continue;
+            for (int x = p.min; x <= p.max; ++x) {
+                auto v = initial; v[q] = int16_t(x);
+                add(std::string(p.label) + "=" + std::to_string(x), v);
+                auto w = most; w[q] = int16_t(x);
+                add(std::string(p.label) + "=" + std::to_string(x) + ", rest most", w);
+            }
+        }
         for (const auto& s : settings)
             for (unsigned grid : {4u, 16u, 32u}) {
                 if (grid != 16 && s.first != "initial" && s.first != "all most") continue;

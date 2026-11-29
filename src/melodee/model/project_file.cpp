@@ -370,6 +370,12 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
                     w.u8(unsigned(k.snap & 3) | unsigned(k.tail & 3) << 4 | 128);
                 }
                 w.end(at);
+                // Found OS 0.9.2: each one's K1-K3 as it was played, in KEPT's order (a flag, then the three); a file
+                // without it plays each with its punch-in's start values.
+                at = w.begin("KPST");
+                w.u8(t); w.u8(p); w.u8(unsigned(pattern.punches.size()));
+                for (const auto& k : pattern.punches) { w.u8(k.own ? 2 : 0); for (auto v : k.settings) w.i16(v); } // 2: 0.9.3's knobs (1: 0.9.2's)
+                w.end(at);
             }
             if (!pattern.lanes.empty()) { // kit lanes of their own length (roadmap P1): key, ticks
                 at = w.begin("LANE");
@@ -499,6 +505,12 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
     at = w.begin("PFXP"); // Pad FX's K1-K3 for the MPC's sixteen, Flex Beat's settings (parity phase 7b)
     for (const auto& one : project.pad_fx_params) for (auto v : one) w.i16(v);
     w.u8(project.flex.mode); w.u8(project.flex.mix); w.u8(project.flex.quantize);
+    w.end(at);
+    // Found OS 0.9.2: Pad FX's bank (0 TIME, 1 TONE) and each punch-in's K1-K3 by its kind. An older file has none:
+    // it opens on TIME with every punch-in at its start values.
+    at = w.begin("PFX2");
+    w.u8(2); w.u8(project.pad_fx_bank); w.u8(pad_fx_count); // version 2: 0.9.3's knobs (Cassette's WOBBLE)
+    for (unsigned n = 0; n < pad_fx_count; ++n) { w.u8(pad_fx_kinds[n]); for (auto v : project.pad_fx_settings[n]) w.i16(v); }
     w.end(at);
     at = w.begin("CMPR"); // the master compressor (parity phase 7)
     {
@@ -1261,6 +1273,22 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
                 if (r.ok && pattern.punches.size() < max_pattern_punches) pattern.punches.push_back(punch);
                 if (r.ok && !(grid & 128)) played_on[t].set(p); // from before they ended with their pattern
             }
+        } else if (name == "KPST") { // Found OS 0.9.2: the kept punches' own K1-K3, in KEPT's order (written just after it)
+            unsigned t = r.u8(), p = r.u8();
+            if (t >= track_count || p >= pattern_count) continue;
+            auto& punches = patterns->at[t][p].punches;
+            unsigned count = r.u8();
+            for (unsigned k = 0; k < count && r.ok; ++k) {
+                const unsigned flag = r.u8(); // 0 none, 1 written by 0.9.2, 2 since 0.9.3
+                const bool own = flag != 0;
+                std::array<int16_t, 3> v {};
+                for (auto& x : v) x = int16_t(r.i16());
+                if (!r.ok || k >= punches.size()) continue;
+                auto& punch = punches[k];
+                if (own && flag < 2 && punch.kind == pad_fx_cassette) v[1] = pad_fx_starts[size_t(pad_fx_slot(pad_fx_cassette))][1]; // no WOBBLE then
+                punch.own = own;
+                punch.settings = own ? v : std::array<int16_t, 3> {};
+            }
         } else if (name == "EUCL") { // Euclidean rhythms laid on kit lanes (roadmap P1); their notes are in EVNT either way
             unsigned t = r.u8(), p = r.u8();
             if (t >= track_count || p >= pattern_count) continue;
@@ -1752,6 +1780,18 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
         } else if (name == "PFXP") {
             for (auto& one : project->pad_fx_params) for (auto& v : one) v = int16_t(r.i16());
             project->flex.mode = uint8_t(r.u8() & 1); project->flex.mix = uint8_t(std::min(100u, r.u8())); project->flex.quantize = r.u8() != 0;
+        } else if (name == "PFX2") { // Found OS 0.9.2: Pad FX's bank and the punch-ins' settings, by kind (one it does not know is skipped)
+            const unsigned version = r.u8();
+            if (version < 1) continue;
+            unsigned bank = r.u8(), count = r.u8();
+            if (r.ok) project->pad_fx_bank = uint8_t(bank < 2 ? bank : 0);
+            for (unsigned k = 0; k < count && r.ok; ++k) {
+                unsigned kind = r.u8();
+                std::array<int16_t, 3> v {};
+                for (auto& x : v) x = int16_t(r.i16());
+                if (version < 2 && kind == pad_fx_cassette) v[1] = pad_fx_starts[size_t(pad_fx_slot(kind))][1]; // 0.9.2's had no WOBBLE
+                if (int n = pad_fx_slot(kind); r.ok && n >= 0) project->pad_fx_settings[size_t(n)] = v; // the engine clamps them
+            }
         } else if (name == "CMPR") {
             auto& c = project->compressor;
             c.on = r.u8() != 0; c.color = r.u8() != 0;

@@ -68,8 +68,9 @@ struct Command {
         // (pad 1..64: that pad alone on a sampler track, 0: the whole target),
         // value = depth 0..100, pattern = snap (0 1/4 .. 3 1/32) | tail << 4 | 64 when it starts at
         // once while playing (Pad FX quantize off), not on the snap grid's next line.
+        // Found OS 0.9.2: a Pad FX punch-in plays with its K1-K3 as PunchSetting last set them; nothing changes its
+        // depth once it sounds (PunchDepth, pad pressure's way in, is gone: Worn PK, 2026-11-29).
         PunchOn, PunchOff, // PunchOff: track and index's pad as PunchOn's; track 254: whatever punch is on
-        PunchDepth,        // index's pad as PunchOn's (0: the master or track punch), value = depth
         // A sampler pad's own chain: track, pattern = pad, index = slot | parameter << 8, value as FxKind/FxParam/FxBypass.
         PadFxKind, PadFxParam, PadFxBypass,
         SongPunchSet,   // index, song_punch
@@ -85,7 +86,7 @@ struct Command {
         // a track), 4 a kit's pads (track, pattern = 0..3 a quarter of its 128 pads, position: a bit a pad).
         KnobFx,
         Compressor,     // the master compressor: index 0 on, 1 Color, 2 attack, 3 release, 4 amount, 5 In Boost, 6 Sidechain, 7 key track, 8 key pad (-1 the whole track); value
-        // Parity phase 7b. Pad FX: up to four punches at once, each in a live slot: PunchOn / PunchOff / PunchDepth with
+        // Parity phase 7b. Pad FX: up to four punches at once, each in a live slot: PunchOn / PunchOff with
         // position = slot + 1 (0: slot 1, as before; PunchOff track 254: every slot). PunchParam: index = the MPC's Pad FX
         // 0..15, pattern = which of its K1-K3, value. FlexBeat: index 0 the pad (0 Empty, 1..15), 1 mode (0 One Shot,
         // 1 Loop), 2 mix 0..100, 3 quantize; value.
@@ -193,8 +194,10 @@ struct Command {
         // track, value 1: arm a take there, one pass of the track's pattern from its next top (after any count-in),
         // ending by itself; its hits come back through take_live_written(). 0: an armed take let go, a running one
         // ended where it is (cut short).
-        LiveTake
-
+        LiveTake,
+        // Found OS 0.9.2, Pad FX: index = a PunchKind of the 24 (model/pad_fx.h), pattern = its knob 0..2, value: the
+        // setting it plays with from now (the project's), and at once on every live slot playing it.
+        PunchSetting
     };
     enum SubPart : uint16_t { SubLevel, SubPan, SubMute, SubSolo, SubSend0 }; // SubMix's index; SubSend0 + bus
     Command() = default;

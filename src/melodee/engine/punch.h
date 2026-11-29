@@ -3,6 +3,7 @@
 #pragma once
 #include "melodee/engine/dsp.h"
 #include "melodee/engine/runaway.h"
+#include "melodee/model/pad_fx.h"
 #include "melodee/model/sampler.h"
 #include <array>
 #include <cstdint>
@@ -23,6 +24,13 @@ enum class PunchKind : uint8_t {
     HalfSpeed, Chorus, Flanger, Phaser, Comb, LpLfo, HpLfo, BpLfo, RingMod, LoFi, Color, Granulator, BeatRepeat, RevStepper, Delay, Reverb,
     // and Flex Beat's time effects Melodee had none of (also on bank 2 after Vinyl).
     Backspin, TranceGate, Shuffle, Pump,
+    // Found OS 0.9.2 (Worn PK, 2026-11-29), Pad FX's TIME and TONE: the punch-ins that are new, or whose knobs are
+    // new (the MPC's Chorus, Phaser, LoFi and Delay with MIX or SEND on K3). Spin, Tape stop, the two Pitches, Echo,
+    // Bitcrush, Cassette and Delay's characters come from Sample Found's FM-1 punch-ins (punch_fm1.cpp).
+    Spin, TapeStop, PitchDown, PitchUp, PadEcho, Bitcrush, Cassette, PadChorus, PadPhaser, PadLoFi, PadDelay,
+    // Found OS 0.9.3 (Worn PK, 2026-11-29): Reverb on TONE in Vinyl's place, the MPC's Reverb (punch_mpc.cpp) as a wash
+    // with DECAY, TONE and SEND that rings on after the key.
+    PadReverb,
     Count
 };
 constexpr unsigned punch_mpc_first = unsigned(PunchKind::HalfSpeed); // the MPC's sixteen, in pad order
@@ -30,8 +38,20 @@ constexpr unsigned punch_params = 3;
 inline bool punch_is_mpc(PunchKind k) { return unsigned(k) >= punch_mpc_first && unsigned(k) < punch_mpc_first + 16; }
 constexpr unsigned punch_count = unsigned(PunchKind::Count);
 static_assert(punch_count == punch_kinds, "the model's count of punches");
+static_assert(pad_fx_kinds[0] == unsigned(PunchKind::Loop4) && pad_fx_kinds[3] == unsigned(PunchKind::Stutter) &&
+              pad_fx_kinds[4] == unsigned(PunchKind::TranceGate) && pad_fx_kinds[5] == unsigned(PunchKind::Shuffle) &&
+              pad_fx_kinds[6] == unsigned(PunchKind::Reverse) && pad_fx_kinds[7] == unsigned(PunchKind::Spin) &&
+              pad_fx_kinds[11] == unsigned(PunchKind::PadEcho) && pad_fx_kinds[12] == unsigned(PunchKind::SweepDown) &&
+              pad_fx_kinds[14] == unsigned(PunchKind::Low) && pad_fx_kinds[15] == unsigned(PunchKind::Phone) &&
+              pad_fx_kinds[16] == unsigned(PunchKind::Drive) && pad_fx_kinds[17] == unsigned(PunchKind::PadLoFi) &&
+              pad_fx_kinds[19] == unsigned(PunchKind::Cassette) && pad_fx_kinds[22] == unsigned(PunchKind::PadReverb) &&
+              pad_fx_kinds[23] == unsigned(PunchKind::PadDelay),
+              "the model's Pad FX kinds (model/pad_fx.h)");
 const char* punch_name(PunchKind kind);      // as on the pads: "LOOP 4"
 const char* punch_title(PunchKind kind);     // as in a sentence: "Loop 4"
+// Found OS 0.9.2 (punch_fm1.cpp): RESO's damping (1 / Q: Soft, Peaky, Screaming) and SWEEP's bars (a beat, 1, 2).
+float punch_reso_k(unsigned choice);
+double punch_sweep_bars(unsigned choice);
 constexpr const char* punch_tails[] {"Cut", "Fade", "Ring"};
 constexpr const char* punch_snaps[] {"1/4", "1/8", "1/16", "1/32"};
 constexpr unsigned punch_snap_count = 4;
@@ -45,12 +65,17 @@ public:
     explicit Punch(bool buffer = true) : left(buffer ? new float[history]() : nullptr), right(buffer ? new float[history]() : nullptr) {}
     // `bar` and `grid` in samples (the song's bar and the snap grid); depth
     // 0..1; tail 0 cut (over seam_seconds), 1 fade (60 ms), 2 ring (a second and a half).
+    // Found OS 0.9.2: a punch-in with a MIX on K3 is heard at depth times its MIX; Echo and Delay (rings()) ring on
+    // after stop() whatever the tail, their repeats dying away by themselves (punch_fm1.cpp).
     void start(PunchKind kind, float depth, double bar, double grid, unsigned tail, const int16_t* params = nullptr);
-    void set_params(const int16_t* values); // the MPC kinds' K1-K3 (pad_fx_info.h ranges); nullptr: their initial values
+    void set_params(const int16_t* values); // K1-K3 (pad_fx_info.h ranges, clamped); nullptr: their initial values
     void stop();
     void set_depth(float d) { depth = d; }
     bool on() const { return held; }
-    bool active() const { return held || fading > 0; }
+    bool active() const { return held || fading > 0 || ringing; }
+    bool rings() const { return kind == PunchKind::PadEcho || kind == PunchKind::PadDelay || kind == PunchKind::PadReverb; }
+    bool ringing_now() const { return ringing; } // let go, its repeats still sounding
+    const std::array<int16_t, punch_params>& params_now() const { return param; }
     PunchKind kind_now() const { return kind; }
     // Run while it is off too: the history then always holds what just played, for the next start.
     void process(float* l, float* r, unsigned frames);
@@ -71,7 +96,8 @@ private:
     bool repeats() const {
         return kind <= PunchKind::Reverse || kind == PunchKind::BeatRepeat || kind == PunchKind::RevStepper || kind == PunchKind::Shuffle;
     }
-    bool own_lines() const { return kind == PunchKind::Reverb; } // uses the history as its own delay lines: not written meanwhile
+    // Uses the history as its own delay lines: not written meanwhile (the Reverbs).
+    bool own_lines() const { return kind == PunchKind::Reverb || kind == PunchKind::PadReverb; }
     // A repeat's slice again (`since`: frames since the start): forwards, each turn's end crossfaded into what
     // came a loop before the slice's start (the first pass's too); or backwards, each turn faded out and each
     // but the first in (the first goes on from where the sound was).
@@ -79,6 +105,32 @@ private:
     void backwards(double since, float& wet_l, float& wet_r) const;
     void begin_mpc();                                            // the MPC kinds' running state, at start
     void mpc(float dry_l, float dry_r, float& wet_l, float& wet_r, double since); // one sample of an MPC or Flex Beat kind
+    // Found OS 0.9.2: the FM-1's punch-ins (punch_fm1.cpp): their running state at start and on stop(), one sample.
+    void begin_fm1();
+    void stop_fm1();
+    void fm1(float dry_l, float dry_r, float& wet_l, float& wet_r, double since);
+    bool fm1_kind() const { return (kind >= PunchKind::Spin && kind <= PunchKind::Cassette) || kind == PunchKind::PadDelay; }
+    bool pad_kind() const { return kind >= PunchKind::PadChorus && kind <= PunchKind::PadLoFi; } // the MPC's, given MIX (punch_mpc.cpp)
+    float mix_target() const;   // K3's MIX on a punch-in that has one (0..1), else 1
+    float mix_now = 1;          // smoothed toward mix_target(), so K3 turned while held does not step
+    float level() const { return depth * mix_now; }
+    // Echo and Delay let go: `ringing` while their repeats die away. `feed` (0..1) the sound going in, ramped on and off
+    // over 64 frames; `ring_gain` the tail's floor (punch_fm1.cpp: they fall at least ring_floor_db a second).
+    bool ringing = false;
+    float feed = 0, ring_gain = 1, ring_fall = 1;
+    uint32_t ring_quiet = 0; // frames its repeats have been under -120 dBFS with nothing going in
+    float fm[16] {};         // the FM-1 kinds' filters and holds
+    double ring_time = 0;    // Echo's and Delay's time, taken at the press (frames)
+    unsigned character = 0;  // Delay's character, taken at the press
+    uint32_t hold_n = 0;     // Bitcrush's and Lo-fi's hold count
+    std::array<float, 128> ear {}; // Spin's far ear: a short line of its turned mono
+    // Found OS 0.9.3, Reverb: each comb's feedback for DECAY and the damping for TONE, worked out when they change.
+    std::array<float, 4> comb_g {};
+    float tone_damp = 0.4f, tone_in = 0.6f;
+    int comb_for = -1;
+    void ring_frame(float heard, double quiet_after); // Echo, Delay, Reverb let go: the tail's floor, and its end
+    unsigned ear_at = 0;
+    double spin_catch = -1;  // Spin: where this 8th's 1/64 was caught (frames since start), -1 none yet
     std::array<int16_t, punch_params> param {};
     RunawayWatch watch;
     uint32_t site = 0;

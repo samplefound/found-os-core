@@ -289,6 +289,8 @@ public:
     unsigned flex_playing() const { return flex_now.load(std::memory_order_relaxed); } // Flex Beat's pad playing, 0 Empty
     unsigned live_punches() const { return live_on.load(std::memory_order_relaxed); }  // Pad FX: a bit a live slot sounding
     unsigned kept_punches() const { return kept_on.load(std::memory_order_relaxed); }  // pad-fx C: a bit a kept slot sounding
+    // Found OS 0.9.2, for the tests: a live slot's Echo or Delay let go and still ringing (read on the audio thread's side).
+    bool live_ringing() const { for (const auto& l : live) if (l.punch.ringing_now()) return true; return false; }
     bool song_playing() const { return in_song.load(std::memory_order_relaxed); }
     unsigned song_bar() const { return bar_now.load(std::memory_order_relaxed); }
     float meter(unsigned track) const { return meters[track % track_count].load(std::memory_order_relaxed); }
@@ -983,7 +985,10 @@ private:
     unsigned tap_sends = 0;
     // Punch: one on the master or a track. A press while playing waits for
     // the next step of its snap grid.
-    struct PendingPunch { bool waiting = false; uint8_t target = 255; PunchKind kind {}; float depth = 1; unsigned snap = 2, tail = 0; };
+    struct PendingPunch {
+        bool waiting = false; uint8_t target = 255; PunchKind kind {}; float depth = 1; unsigned snap = 2, tail = 0;
+        std::array<int16_t, punch_params> settings {}; bool own = false; // Found OS 0.9.2: its K1-K3 (own: these, else params_of())
+    };
     Punch punch; // the song's punches
     uint8_t punch_target = 255;
     // Pad FX (parity phase 7b): four punches held at once, in series on their target, each with its own grid wait.
@@ -993,8 +998,16 @@ private:
         Punch punch; PendingPunch pending; uint8_t target = 255;
     };
     std::array<Live, live_slots> live;
+    // Found OS 0.9.2: which Live a slot the shell names plays in. A press on a slot whose Live still rings (an Echo or
+    // Delay let go) takes a quiet Live instead, so the repeats ring on; the two trade places.
+    std::array<uint8_t, live_slots> live_of {{0, 1, 2, 3}};
+    Live& live_slot(unsigned slot) { return live[live_of[slot % live_slots] % live_slots]; }
     std::array<std::array<int16_t, punch_params>, 16> mpc_params {}; // the MPC's Pad FX: K1-K3 each
-    const int16_t* params_of(PunchKind kind) const { return punch_is_mpc(kind) ? mpc_params[unsigned(kind) - punch_mpc_first].data() : nullptr; }
+    PadFxSettings pad_settings = pad_fx_starts; // Found OS 0.9.2: Pad FX's 24, K1-K3 each, as the project has them
+    const int16_t* params_of(PunchKind kind) const {
+        if (int n = pad_fx_slot(unsigned(kind)); n >= 0) return pad_settings[size_t(n)].data();
+        return punch_is_mpc(kind) ? mpc_params[unsigned(kind) - punch_mpc_first].data() : nullptr;
+    }
     void start_live(unsigned slot, const PendingPunch& p);
     void run_live(uint8_t target, float* left, float* right, unsigned frames);
     // Flex Beat: a time effect over the master for a bar, then Empty again (One Shot) or again (Loop).
@@ -1022,6 +1035,8 @@ private:
         PunchKind kind {};
         float depth = 1;
         unsigned snap = 2, tail = 1;
+        std::array<int16_t, punch_params> settings {}; // Found OS 0.9.2: as it was kept (own), else its start values
+        bool own = false;
     };
     std::array<Kept, live_slots> kept;
     // Track t's pattern at `at`, in a loop ending at `end`: punches kept there.
@@ -1036,7 +1051,7 @@ private:
     void drop_punches();                                            // the transport stops: the song's punch and the kept ones let go
     static bool same_punch(const Kept& k, const PatternPunch& e) {
         return k.kind == PunchKind(e.kind % punch_count) && k.target == e.target && k.depth == e.depth / 100.0f && k.snap == (e.snap & 3u) &&
-               k.tail == e.tail % 3u;
+               k.tail == e.tail % 3u && k.own == e.own && (!k.own || k.settings == e.settings);
     }
     bool hand_punch() const;                                        // a live punch sounds
     void start_punch(const PendingPunch& p);

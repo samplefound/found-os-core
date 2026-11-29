@@ -143,6 +143,7 @@ void EngineHost::reload(ProjectPack& pack, bool keep_loops) {
     for (auto& s : slots) if (s.engine) s.engine->silence();
     pending.waiting = false; punch.clear(); punch_target = 255;
     for (auto& l : live) { l.pending.waiting = false; l.punch.stop(); l.punch.clear(); }
+    live_of = {{0, 1, 2, 3}};
     for (auto& k : kept) { k.punch.clear(); k.target = 255; } // pad-fx C
     flex.clear(); flex_pad = 0; flex_waiting = false; flex_now.store(0, std::memory_order_relaxed);
     if (!keep_loops) for (auto& s : slots) s.loop_from = s.loop_ticks = 0; // another project: the last one's editor's loop is not its own
@@ -228,6 +229,7 @@ void EngineHost::load_state(const Project& project, bool keep_loops) {
     comp.set(comp_settings);
     // Pad FX's K1-K3 and Flex Beat's settings.
     mpc_params = project.pad_fx_params;
+    for (unsigned n = 0; n < pad_fx_count; ++n) pad_settings[n] = pad_fx_clamped(PunchKind(melodee::pad_fx_kinds[n]), project.pad_fx_settings[n]);
     flex_mode = project.flex.mode; flex_mix = project.flex.mix; flex_quantize = project.flex.quantize;
     song = project.song;
     global_tempo = project.tempo; swing = project.swing;
@@ -708,26 +710,34 @@ void EngineHost::apply(const Command& c) {
         unsigned s = c.position ? (c.position - 1) % live_slots : 0;
         live_punch = true;
         if (punch_from_song) { punch.stop(); punch_from_song = false; } // a punch by hand wins over the song's
-        if (running && !(c.pattern & 64)) live[s].pending = p; // quantized: from the snap grid's next line
-        else { live[s].pending.waiting = false; start_live(s, p); }
+        if (live_slot(s).punch.ringing_now()) // Found OS 0.9.2: an Echo or Delay let go rings on; this one takes a quiet Live
+            for (unsigned o = 0; o < live_slots; ++o) {
+                const auto& other = live_slot(o);
+                if (o != s && !other.punch.active() && !other.pending.waiting) { std::swap(live_of[s], live_of[o]); break; }
+            }
+        if (running && !(c.pattern & 64)) live_slot(s).pending = p; // quantized: from the snap grid's next line
+        else { live_slot(s).pending.waiting = false; start_live(s, p); }
         break;
     }
     case Type::PunchOff:
         for (unsigned s = 0; s < live_slots; ++s) {
             if (c.track != 254 && (c.position ? (c.position - 1) % live_slots : 0) != s) continue;
-            live[s].pending.waiting = false; // let go before it began
-            live[s].punch.stop();
+            live_slot(s).pending.waiting = false; // let go before it began
+            live_slot(s).punch.stop();
         }
         live_punch = false;
         for (auto& l : live) live_punch |= l.punch.on() || l.pending.waiting;
         break;
-    case Type::PunchDepth:
-        for (unsigned s = 0; s < live_slots; ++s) {
-            if (c.position && (c.position - 1) % live_slots != s) continue; // 0: every slot (K1 depth)
-            live[s].punch.set_depth(std::clamp<int>(c.value, 0, 100) / 100.0f);
-            live[s].pending.depth = std::clamp<int>(c.value, 0, 100) / 100.0f;
-        }
+    case Type::PunchSetting: { // Found OS 0.9.2: a Pad FX punch-in's K1-K3, from now and on every live slot playing it
+        const int n = pad_fx_slot(c.index);
+        if (n < 0 || c.pattern >= punch_params) break;
+        const auto kind = PunchKind(c.index);
+        auto v = pad_settings[size_t(n)];
+        v[c.pattern] = c.value;
+        pad_settings[size_t(n)] = pad_fx_clamped(kind, v);
+        for (auto& l : live) if (l.punch.kind_now() == kind && l.punch.active()) l.punch.set_params(pad_settings[size_t(n)].data());
         break;
+    }
     case Type::PunchParam: {
         if (c.index >= 16 || c.pattern >= punch_params) break;
         mpc_params[c.index][c.pattern] = c.value;
@@ -2933,9 +2943,9 @@ void EngineHost::ext_release(uint64_t at) {
 }
 
 void EngineHost::start_live(unsigned s, const PendingPunch& p) {
-    auto& l = live[s % live_slots];
+    auto& l = live_slot(s);
     if (p.target != l.target) { l.punch.clear(); l.target = p.target; } // a new signal: the old history is not its own
-    l.punch.start(p.kind, p.depth, bar_length(), bar_length() / (4u << p.snap), p.tail, params_of(p.kind));
+    l.punch.start(p.kind, p.depth, bar_length(), bar_length() / (4u << p.snap), p.tail, p.own ? p.settings.data() : params_of(p.kind));
 }
 
 // Every slot on this target runs, held or not, so its history always holds what just played: a repeat's turns
@@ -2983,11 +2993,13 @@ void EngineHost::play_pattern_punches(unsigned t, const Pattern& pattern, uint32
             live_kept_press(t, slots[t], unsigned(e.kind - live_punch_base), e.length, end > at ? end - at : 1);
             continue;
         }
+        if (pad_fx_slot(e.kind) < 0) continue; // Found OS 0.9.2: a kind no longer on Pad FX's banks stays in the pattern, unplayed
         uint32_t until = tick_now + std::clamp<uint32_t>(e.length, 1, std::max<uint32_t>(end > at ? end - at : 1, 1));
         Kept* slot = nullptr;
         for (auto& k : kept) if (k.due && k.until <= tick_now && k.track == t && same_punch(k, e)) { slot = &k; break; }
         if (slot) { slot->until = until; continue; }
-        for (auto& k : kept) if (!k.due || k.until <= tick_now) { slot = &k; break; }
+        for (auto& k : kept) if ((!k.due || k.until <= tick_now) && !k.punch.ringing_now()) { slot = &k; break; } // one still ringing last
+        if (!slot) for (auto& k : kept) if (!k.due || k.until <= tick_now) { slot = &k; break; }
         if (!slot) { slot = &kept[0]; for (auto& k : kept) if (k.until < slot->until) slot = &k; }
         if (slot->on) { slot->punch.stop(); slot->on = false; } // another punch's slot: this one starts from its own start
         if (e.target != slot->target) { slot->punch.clear(); slot->target = e.target; } // a new signal: the old history is not its own
@@ -2996,6 +3008,7 @@ void EngineHost::play_pattern_punches(unsigned t, const Pattern& pattern, uint32
         slot->depth = e.depth / 100.0f;
         slot->snap = e.snap & 3u;
         slot->tail = e.tail % 3u;
+        slot->settings = e.settings; slot->own = e.own;
         slot->due = true;
         slot->until = until;
     }
@@ -3044,8 +3057,8 @@ void EngineHost::drop_punches() {
     for (auto& k : kept) { if (k.on) k.punch.stop(); k.on = k.due = false; }
 }
 
-void EngineHost::sound_kept(Kept& k) {
-    k.punch.start(k.kind, k.depth, bar_length(), bar_length() / (4u << k.snap), k.tail, params_of(k.kind));
+void EngineHost::sound_kept(Kept& k) { // Found OS 0.9.2: with the settings it was kept with, else its punch-in's start values
+    k.punch.start(k.kind, k.depth, bar_length(), bar_length() / (4u << k.snap), k.tail, k.own ? k.settings.data() : nullptr);
     k.on = true;
 }
 
@@ -3156,7 +3169,7 @@ void EngineHost::tick() {
     }
     // Punches waiting for their grid, and Flex Beat for its sixteenth.
     for (unsigned s = 0; s < live_slots; ++s) {
-        auto& p = live[s].pending;
+        auto& p = live_slot(s).pending;
         if (p.waiting && tick_now % (4 * ticks_per_quarter / (4u << p.snap)) == 0) { p.waiting = false; start_live(s, p); }
     }
     if (flex_waiting && tick_now % sixteenth_ticks == 0) start_flex();
@@ -4067,7 +4080,7 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         std::copy(master_r, master_r + frames, source_r[looper::source_mix]);
     }
     unsigned sounding = 0;
-    for (unsigned s = 0; s < live_slots; ++s) sounding |= unsigned(live[s].punch.on() || live[s].pending.waiting) << s;
+    for (unsigned s = 0; s < live_slots; ++s) sounding |= unsigned(live_slot(s).punch.on() || live_slot(s).pending.waiting) << s;
     live_on.store(sounding, std::memory_order_relaxed);
     unsigned kept_sounding = 0; // pad-fx C
     for (unsigned s = 0; s < live_slots; ++s) kept_sounding |= unsigned(kept[s].on) << s;

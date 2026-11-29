@@ -507,12 +507,15 @@ struct Project {
     uint8_t swing = 50;     // percent, 50 is straight
     uint8_t root = 2;       // 0 C .. 11 B
     uint8_t scale = 0;      // index into scales()
-    // Punch (Pad FX): what the punches hit (0 the master, 1 the selected
-    // track), the bank in view, and K1-K3: depth, snap grid (0 1/4 .. 3 1/32), tail (cut, fade, ring).
-    // punch_bank: 0 and 1 Melodee's own banks, 2 the MPC's sixteen (parity phase 7b; new projects start there).
+    // Punch (Pad FX): what the punches hit (0 the master, 1 the selected track).
+    // Found OS 0.9.2 (Worn PK, 2026-11-29): the bank in view, 0 TIME or 1 TONE (a new project opens on TIME), and each
+    // of the 24 punch-ins' own K1-K3 (model/pad_fx.h). Melodee's bank (0 and 1 its own, 2 the MPC's), depth, snap
+    // grid and tail are no longer used: they stay as an older file had them and are written back as they were.
     uint8_t punch_target = 0, punch_bank = 2, punch_depth = 100, punch_snap = 2, punch_tail = 0;
-    bool punch_quantize = true; // Shift + B3 on Pad FX: while playing, a punch waits for its snap grid's next line; off, at once
-    PadFxParams pad_fx_params = pad_fx_defaults; // the MPC's Pad FX, K1-K3 each (parity phase 7b)
+    bool punch_quantize = true; // Shift + B3 on Pad FX: while playing, a punch-in starts on the next 16th; off, at once
+    PadFxParams pad_fx_params = pad_fx_defaults; // the MPC's Pad FX, K1-K3 each (parity phase 7b; kept as read since 0.9.2)
+    uint8_t pad_fx_bank = 0;
+    PadFxSettings pad_fx_settings = pad_fx_starts;
     FlexSettings flex {};                        // Flex Beat (Shift + Pad FX)
     std::array<Track, track_count> tracks {};
     KnobFx knob_fx {};         // Knob FX (parity phase 7)

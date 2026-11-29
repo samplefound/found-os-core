@@ -16,11 +16,22 @@ struct PadFxInfo {
     std::array<ParamInfo, punch_params> params; // label nullptr: none there
 };
 const PadFxInfo& mpc_pad_fx(unsigned pad);          // pads 0..15
-const PadFxInfo& pad_fx_of(PunchKind kind);         // an MPC kind's; others: no parameters
-// Which punch a pad of the Pad FX page plays: banks 0 and 1 Melodee's own (and Flex Beat's four after Vinyl), bank 2
-// the MPC's sixteen (Project::punch_bank keeps the bank; files from before phase 7b hold 0 or 1). -1: none on that pad.
-constexpr unsigned punch_banks = 3;
+// A kind's K1-K3: Pad FX's 24 their own (Found OS 0.9.2), the MPC's sixteen as Akai's guide lists them; others none.
+const PadFxInfo& pad_fx_of(PunchKind kind);
+// Found OS 0.9.2 (Worn PK, 2026-11-29): Pad FX's two banks, TIME and TONE (Project::pad_fx_bank), twelve punch-ins
+// each on pads 1-12 by job, the top row (13-16) dark. Which punch a pad plays, -1 none; and the 24 in the project's
+// order (model/pad_fx.h): TIME's pads 1-12, then TONE's.
+constexpr unsigned punch_banks = 2;
+const char* punch_bank_name(unsigned bank); // "TIME", "TONE"
 int punch_on_pad(unsigned bank, unsigned pad);
+const PadFxInfo& pad_fx_at(unsigned slot);   // slot 0..23
+// A knob's value as its card shows it (its number or choice and its unit): Choice texts carry their unit after a
+// '|' ("2|bars"); a few are shown their own way (a filter's cutoff on a log scale, LoFi's RATE as the rate held).
+Shown pad_fx_show(PunchKind kind, unsigned knob, int value);
+// K1-K3 held to their ranges (a value from a file).
+std::array<int16_t, punch_params> pad_fx_clamped(PunchKind kind, const std::array<int16_t, punch_params>& values);
+// The log scales of Low's CUTOFF, Phone's BAND and Vinyl's TOP: 0..100 to Hz.
+float pad_fx_hertz(PunchKind kind, unsigned knob, int value);
 // The sync speeds of Phaser, Comb and the filters' LFO, in bars; Beat Repeat's and Rev Stepper's divisions; Delay's times.
 extern const double pad_fx_speeds[11];
 extern const double pad_fx_divisions[8];
