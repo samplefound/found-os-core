@@ -18,20 +18,14 @@ void starting_project(Project& project, PatternBank& patterns);
 
 // Load Kit: the track of `from` whose kit is taken (the first kit with a sample on a pad), -1 none.
 int kit_track(const Project& from);
-// That kit onto `into`, which becomes a kit track with its pads, their effects, the kit's own values (its filter,
-// Follow, Cloud) and its pad note map (Found OS 0.9); its patterns, mix, track chain and layout are its own still. `slot_for` gives this
+// That kit onto `into`, which becomes a kit track with its pads, their effects, the kit's own values and its pad note
+// map (Found OS 0.9); its patterns, mix, track chain and layout are its own still. Found OS 0.9.1: a Drum track
+// (Track::kit_kind), as a kit loaded whole is, with found_kit_rules() (model/project_file.h) after. `slot_for` gives this
 // project's sample slot for a file (-1: none free, the pad stays empty).
 struct KitImport { unsigned pads = 0, missing = 0, replaced = 0; };
 KitImport import_kit(const Project& from, unsigned track, Track& into, const std::function<int(const SampleRef&)>& slot_for);
 // A bank file onto bank `bank` (0-7) of the kit `into`: its sixteen pads and their chains replace that
 // bank's, their mutes cleared; the other banks, the kit's own values and its patterns stay.
 KitImport import_bank(const BankFile& from, unsigned bank, Track& into, const std::function<int(const SampleRef&)>& slot_for);
-// Bank `from_bank` (0-7) of the kit on `track` of `from` onto bank `bank` of the kit `into`: only the pads that hold a
-// sample, each with its chain and colour, unmuted, onto the same pad of that bank; the bank's other pads, the other
-// banks, the kit's own values and its patterns stay. `replaced`: pads of `into` that held a sample before.
-KitImport import_kit_bank(const Project& from, unsigned track, unsigned from_bank, unsigned bank, Track& into,
-                          const std::function<int(const SampleRef&)>& slot_for);
-// How many pads of each bank of the kit on `track` hold a sample.
-std::array<uint8_t, sampler_banks> kit_bank_pads(const Track& kit);
 
 } // namespace melodee

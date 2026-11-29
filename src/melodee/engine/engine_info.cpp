@@ -134,13 +134,8 @@ const StageGroups& stage_groups(EngineKind kind) {
     using K = StageKind;
     using P = StagePicture;
     constexpr int8_t _ = -1;
-    // A kit, on the last pad hit: B1 the sample (trim, layers, tune, its envelope), B2 how it plays (as
-    // the sampler pages, shell/sampler_map.h) and the pad's colour, B3 where it goes (mix, sends) and its filters.
-    static const StageGroups kit {{{
-        {{{{"TRIM", K::Trim, P::Wave}, {"LAYERS", K::Layers, P::Wave}, {"TUNE", K::Tune, P::Wave}, {"AMP ENV", K::AmpEnv, P::Wave}}}, 4},
-        {{{{"PLAY", K::Play, P::Wave}, {"COLOR", K::Colour, P::Colours}, {"FOLLOW", K::Follow, P::Wave}, {"CLOUD", K::Cloud, P::Wave}}}, 4},
-        {{{{"MIX", K::PadMix, P::Wave}, stage_sends, {"FILTER", K::Filter, P::Wave}, {"FILT ENV", K::FiltEnv, P::Wave}, {"KIT FILT", K::KitFilter, P::Wave}}}, 5},
-    }}};
+    // A kit, on the last pad hit: a Drum track's (kit_stage_groups()), the Stage an engine alone names.
+    const StageGroups& kit = kit_stage_groups(KitType::Drum);
     // MIDI: B1 where the notes go, bank and program, three controllers; B2 the arp; B3 EDIT, the Edit page's
     // every page (slots, the drum map, expression, audio in, SysEx).
     using namespace midi_track;
@@ -178,6 +173,37 @@ const StageGroups& stage_groups(EngineKind kind) {
         return own ? *own : nothing;
     }
     }
+}
+
+// Found OS 0.9.1, a kit's Stage on the last pad hit (Worn PK, 2026-11-28, of the kit's pages: "Seems like the options
+// for samples on each pad should be better aligned with how the Keygroup and Plug-ins are laid out ... I trust you to
+// clean this up"; Claude's calls, open to his review): B1 the sample (TRIM, LAYERS); B2 the keygroup's B2, the same
+// pages (TUNE, AMP ENV, FILTER, FILT ENV); B3 how it plays and where it goes (PLAYBACK, Melodee's PLAY renamed: Mono or
+// Poly, the mute group, the start offset; then MIX, the pad's SENDS, and FX, the track's effects as a keygroup's FX).
+// A Sample track has FOLLOW after PLAYBACK (its samples stretch to the tempo); a Drum track has none. COLOR, CLOUD and
+// KIT FILT are cut on both (a Filter in the FX chain does the kit filter's job); what they held stops sounding
+// (model/project_file.h found_kit_rules()).
+const StageGroups& kit_stage_groups(KitType kind) {
+    using K = StageKind;
+    using P = StagePicture;
+    static const StagePage trim {"TRIM", K::Trim, P::Wave}, layers {"LAYERS", K::Layers, P::Wave}, tune {"TUNE", K::Tune, P::Wave},
+        amp {"AMP ENV", K::AmpEnv, P::Wave}, filter {"FILTER", K::Filter, P::Wave}, filt_env {"FILT ENV", K::FiltEnv, P::Wave},
+        playback {"PLAYBACK", K::Play, P::Wave}, follow {"FOLLOW", K::Follow, P::Wave}, mix {"MIX", K::PadMix, P::Wave};
+    static const StageGroups drum {{{
+        {{{trim, layers}}, 2},
+        {{{tune, amp, filter, filt_env}}, 4},
+        {{{playback, mix, stage_sends, stage_fx}}, 4},
+    }}};
+    static const StageGroups sample {{{
+        {{{trim, layers}}, 2},
+        {{{tune, amp, filter, filt_env}}, 4},
+        {{{playback, follow, mix, stage_sends, stage_fx}}, 5},
+    }}};
+    return kind == KitType::Sample ? sample : drum;
+}
+
+const StageGroups& stage_groups(const Track& track) {
+    return track.engine == EngineKind::Sampler ? kit_stage_groups(track.kit_kind) : stage_groups(track.engine);
 }
 
 unsigned edit_page_count(const EngineInfo& info) { return info.page_count ? info.page_count + (info.mod_matrix ? 1 : 0) : 0; }

@@ -328,6 +328,13 @@ struct GenerateSettings {
     bool operator!=(const GenerateSettings& o) const { return !(*this == o); }
 };
 
+// Found OS 0.9.1: what a kit track is for (Worn PK, 2026-11-28: "We created Drum and Sample tracks so Drum should
+// default to only loading XPM kits ... Sample will be used for building out banks of samples"). A Drum track loads MPC
+// kits whole (its browser lists only kits); a Sample track builds banks of samples (its browser lists no kits), and
+// keeps FOLLOW on its Stage. Saved (KITK) on every kit track; a kit from before it opens as Drum, unless the track is
+// named SAMPLE (Claude's call: 0.8.6 made a Sample track a kit named so). Files keep the number: new kinds on the end.
+enum class KitType : uint8_t { Drum, Sample, Count };
+
 constexpr unsigned max_chain = 8; // a track's pattern chain (seq-sheet2 B), patterns in the order played
 // A chained pattern in its last bar (`position` ticks into its `length`), when the next is queued for the bar line,
 // so it starts as this one ends (a pattern of whole bars, begun on a bar).
@@ -403,6 +410,9 @@ struct Track {
     // (shell/mpc_program.cpp), so the live source's notes find the pads a fitted kit put them on, as the Live 3 plays
     // them. Akai's chromatic map until a program brings one. Saved (PNOT) only where it differs from that.
     PadNotes pad_notes = chromatic_pad_notes();
+    KitType kit_kind = KitType::Drum; // Found OS 0.9.1: a kit's Drum or Sample (above); unused off a kit
+    bool sample_kit() const { return engine == EngineKind::Sampler && kit_kind == KitType::Sample; }
+    bool drum_kit() const { return engine == EngineKind::Sampler && kit_kind != KitType::Sample; }
     // Note Repeat: every pad held, again on each step of its rate (engine/note_repeat.h).
     bool repeat = false;
     uint8_t repeat_rate = 4; // engine/arp.h, 4 is 1/16

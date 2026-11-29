@@ -61,6 +61,22 @@ struct SampleFile {
     uint8_t list = 0;        // the row that opens STARRED (1) or RECENT (2); its path is that list's folder name
     std::string where {};    // in a list: the folder its file is in; on a list's row: how many it holds
 };
+// Found OS 0.9.1: what the browser lists for the selected track (Worn PK, 2026-11-28: "We created Drum and Sample
+// tracks so Drum should default to only loading XPM kits ... Sample will be used for building out banks of samples").
+// All: a keygroup's, a plug-in's and the rest, as before. Kits: a Drum track's, MPC drum programs (.xpm, .xty) and
+// folders, nothing else, in STARRED and RECENT too. NoKits: a Sample track's, every file but a kit.
+enum class BrowseFilter : uint8_t { All, Kits, NoKits };
+inline bool browse_shows(const SampleFile& f, BrowseFilter filter) {
+    switch (filter) {
+    case BrowseFilter::Kits: return f.kit || f.list || (f.folder && !f.presets); // an .sf2 lists as a folder of instruments
+    case BrowseFilter::NoKits: return !f.kit;
+    default: return true;
+    }
+}
+// One folder of a drive as the browser lists it under `filter`, in its order (shell/sample_library.cpp; no STARRED or
+// RECENT rows): what scan() lists there, for the kit check (src/melodee/kit_check.cpp).
+std::vector<SampleFile> folder_listing(const std::string& folder, BrowseFilter filter);
+
 struct LoadedSample {
     std::string name, path, error;
     uint32_t frames = 0;
@@ -153,6 +169,13 @@ public:
     // up one folder, or the other drive.
     void browse(Drive drive, const std::string& folder);
     void browse_up();
+    // MIDI thread: what the browser lists (BrowseFilter, Found OS 0.9.1), set as Samples opens for a track; a change
+    // lists the folder in view again. filter(): the one asked for last.
+    void set_filter(BrowseFilter filter);
+    BrowseFilter filter() const;
+    // A host check's own pass of the browser (src/melodee/kit_check.cpp): the folder asked for listed on the calling
+    // thread, the card's Samples folder from $MELODEE_SAMPLES, as service() lists it. Never called on the unit.
+    void list_for_check();
     // MIDI thread: a file to hear (preview_slot), empty for none; ready()
     // counts the previews that arrived, so the MIDI thread knows when to play one.
     void preview(const std::string& path);
@@ -239,6 +262,7 @@ public:
         bool top = true;    // nothing above it to go back to
         std::vector<SampleFile> files; // folders first, then WAV files, each by name
         int came_from = -1; // after going up: the folder it came out of
+        BrowseFilter filter = BrowseFilter::All; // what `files` were listed for (Found OS 0.9.1)
     };
     void view(View& out) const;
     LoadedSample slot(unsigned n) const;
@@ -472,6 +496,7 @@ private:
     View known;
     // Under `lock`: what the MIDI thread asked of the browser.
     struct Wanted { bool pending = false, up = false; Drive drive = Drive::Card; std::string folder; } wanted;
+    BrowseFilter filter_wanted = BrowseFilter::All; // under `lock`: what the browser lists (set_filter())
     std::string preview_wanted, preview_heard; // under `lock`
     std::vector<std::pair<std::string, std::vector<uint8_t>>> bank_writes; // under `lock`: name, bytes
     std::vector<std::string> bank_reads;  // under `lock`: paths

@@ -767,6 +767,14 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         for (auto note : map) w.u8(note);
         w.end(at);
     }
+    for (unsigned t = 0; t < track_count; ++t) { // Found OS 0.9.1: every kit's kind, Drum or Sample (Track::kit_kind)
+        const auto& tr = project.tracks[t];
+        if (tr.engine != EngineKind::Sampler) continue; // on every kit: a kit without one is from before (load_project())
+        at = w.begin("KITK");
+        w.u8(t); w.u8(1); // the section's version; later fields go after these, read while the section has more
+        w.u8(uint8_t(tr.kit_kind));
+        w.end(at);
+    }
     for (unsigned t = 0; t < track_count; ++t) { // a pattern chain (seq-sheet2 B): the patterns in the order they play
         const auto& tr = project.tracks[t];
         if (tr.chain_count < 2) continue;
@@ -942,6 +950,7 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
     bool keygroups_known = false; // KGVR: saved since keygroup tracks
     bool links_known = false;     // SEQL: saved since sequence links
     bool mutes_known = false;     // SEQL version 2: saved since scenes keep mutes
+    std::bitset<track_count> kinds_known; // KITK: the kits whose kind is saved (Found OS 0.9.1)
     std::array<std::bitset<pattern_count>, track_count> played_on; // KEPT: patterns whose punches may reach past their end
     if (data.size() < 8 || std::memcmp(data.data(), magic, 8)) return "not a Found OS project";
     auto project = std::make_unique<Project>();
@@ -1523,6 +1532,12 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             if (!r.ok || t >= track_count || version < 1) continue;
             project->tracks[t].pad_notes = map;
             // Fields a later version adds are read here, after `if (r.done()) continue;`, as FADR's are.
+        } else if (name == "KITK") { // Found OS 0.9.1: a kit's kind; without it Drum, or Sample on a track named SAMPLE (below)
+            unsigned t = r.u8(), version = r.u8(), kind = r.u8();
+            if (!r.ok || t >= track_count || version < 1) continue;
+            project->tracks[t].kit_kind = KitType(std::min(kind, unsigned(KitType::Count) - 1));
+            kinds_known.set(t);
+            // Fields a later version adds are read here, after `if (r.done()) continue;`, as FADR's are.
         } else if (name == "CHAN") { // a pattern chain (seq-sheet2 B); without it a track plays the one pattern
             unsigned t = r.u8(), count = r.u8();
             if (!r.ok || t >= track_count) continue;
@@ -1800,6 +1815,11 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
     if (!mutes_known) mutes_from_mix(*project); // from before scenes kept mutes: each keeps the mute as saved
     for (unsigned t = 0; t < track_count; ++t) // freeze plan F3: takes only on audio tracks' patterns
         if (project->tracks[t].engine != EngineKind::Audio) for (auto& p : patterns->at[t]) p.audio = AudioRegion {};
+    for (unsigned t = 0; t < track_count; ++t) { // Found OS 0.9.1: a kit from before kinds were kept is a Drum track, unless
+        auto& tr = project->tracks[t];            // it is named SAMPLE, as 0.8.6 named a Sample track (Claude's call)
+        if (tr.engine == EngineKind::Sampler && !kinds_known.test(t)) tr.kit_kind = std::strcmp(tr.name, "SAMPLE") ? KitType::Drum : KitType::Sample;
+        found_kit_rules(tr);
+    }
     for (auto& tr : project->tracks) found_track_rules(tr); // Found OS: no Melodee chords, instruments one note a pad (model/scales.h)
     target = *project;
     target_patterns = *patterns;
@@ -1807,6 +1827,18 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
     if (states) *states = std::move(plugin_states);
     if (target_prints) *target_prints = std::move(prints);
     return {};
+}
+
+// Found OS 0.9.1 (Worn PK handed Claude the kit's Stage, 2026-11-28: "I trust you to clean this up"): a kit's Stage has
+// no CLOUD or KIT FILT, and a Drum track's no FOLLOW, so what they held stops sounding instead of playing on with no way
+// to reach it: every pad's Cloud off, the kit filter open, and on a Drum track Follow off. No page here sets them now,
+// so this changes only an older project (or a kit taken from one); a Sample track keeps its Follow.
+void found_kit_rules(Track& track) {
+    if (track.engine != EngineKind::Sampler) return;
+    for (auto& pad : track.pads) pad.cloud = false;
+    const auto& info = engine_info(EngineKind::Sampler);
+    for (auto p : {sampler::Filter, sampler::Resonance, sampler::FilterType}) track.params[size_t(p)] = info.params[p].initial;
+    if (track.kit_kind != KitType::Sample) track.params[sampler::Follow] = 0;
 }
 
 // A kit bank as a file: "MLDBANK1", then sections as a project's. BNAM its

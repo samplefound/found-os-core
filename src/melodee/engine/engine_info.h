@@ -146,12 +146,16 @@ struct EngineInfo {
 };
 
 const EngineInfo& engine_info(EngineKind kind);
-// Stage's pages for an engine (None: the empty track's chooser).
+// Stage's pages for an engine (None: the empty track's chooser; Sampler: a Drum track's).
 const StageGroups& stage_groups(EngineKind kind);
+// Found OS 0.9.1: a kit's Stage by its kind (Track::kit_kind): a Sample track's has FOLLOW, a Drum track's none.
+const StageGroups& kit_stage_groups(KitType kind);
+// Stage's pages for a track: its engine's, a kit's by its kind. What every page and the shell use for a track.
+const StageGroups& stage_groups(const Track& track);
 // Stage's shared pages. Every track gives B1-B3 the same jobs: B1 the
-// source (a kit's sample, a MIDI device; Found OS: an instrument's INFO), B2 how it plays (a kit's
-// play pages, ARP on a MIDI track; Found OS: an instrument's sound pages, no CHORD), B3 where it goes (MIX, SENDS,
-// then a kit's filters; Found OS: an instrument's ARP and FX).
+// source (a kit's sample, a MIDI device; Found OS: an instrument's INFO), B2 how it plays (ARP on a MIDI track; Found
+// OS: an instrument's sound pages, no CHORD, and since 0.9.1 a kit's the same), B3 where it goes (MIX, SENDS; Found OS:
+// an instrument's ARP and FX, a kit's PLAYBACK, MIX, SENDS and FX).
 constexpr StagePage stage_mix {"MIX", StageKind::Mix, StagePicture::Mix};
 constexpr StagePage stage_sends {"SENDS", StageKind::Sends, StagePicture::Sends};
 constexpr StagePage stage_arp {"ARP", StageKind::Arp, StagePicture::Arp};

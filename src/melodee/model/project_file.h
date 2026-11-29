@@ -25,6 +25,11 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
 std::string load_project(const std::vector<uint8_t>& data, Project& project, PatternBank& patterns, unsigned* version = nullptr,
                          std::array<std::vector<uint8_t>, max_plugins>* states = nullptr, PrintTable* prints = nullptr);
 
+// Found OS 0.9.1: a kit as Found OS plays it, after a file or another kit: every pad's Cloud off, the kit filter open,
+// and on a Drum track Follow off (pages its Stage no longer has; a Sample track keeps FOLLOW). load_project() and
+// import_kit() (shell/project_kits.h) call it; it changes only what an older project held.
+void found_kit_rules(Track& track);
+
 // A kit bank as a file (".mldb", in the card's Samples/Banks): sixteen pads,
 // their chains and the files they play, so one bank of a kit loads into any
 // bank of another. The files are named by path; nothing is copied.

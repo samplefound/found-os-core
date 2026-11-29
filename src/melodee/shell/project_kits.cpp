@@ -32,7 +32,8 @@ KitImport import_kit(const Project& from, unsigned track, Track& into, const std
     into.params = src.params;
     into.name_from(src.name);
     into.pad_fx = src.pad_fx;
-    into.pad_notes = src.pad_notes; // Found OS 0.9: WHOLE KIT takes the kit's pad note map (an MPC program's, as imported)
+    into.pad_notes = src.pad_notes; // Found OS 0.9: a kit loaded takes the kit's pad note map (an MPC program's, as imported)
+    into.kit_kind = KitType::Drum;  // Found OS 0.9.1: a kit loaded whole makes the track a Drum track (model/project.h)
     into.pad_mutes = {};
     into.bank = 0; into.last_pad = 0; into.levels = false;
     std::array<int, sample_slots> mapped;
@@ -54,6 +55,7 @@ KitImport import_kit(const Project& from, unsigned track, Track& into, const std
         }
         into.pads[n] = pad;
     }
+    found_kit_rules(into); // Found OS 0.9.1: what a kit's Stage no longer reaches does not sound (model/project_file.h)
     return result;
 }
 
@@ -81,53 +83,12 @@ KitImport import_bank(const BankFile& from, unsigned bank, Track& into, const st
             else l.sample = uint16_t(mapped[s]);
         }
         if (!pad.used()) chain = Chain {{}, pad_slots};
+        pad.cloud = false; // Found OS 0.9.1: a kit's Stage has no CLOUD (found_kit_rules())
         into.pads[n] = pad;
         into.pad_fx.at[n] = chain;
         into.set_pad_muted(n, false);
     }
     return result;
-}
-
-KitImport import_kit_bank(const Project& from, unsigned track, unsigned from_bank, unsigned bank, Track& into,
-                          const std::function<int(const SampleRef&)>& slot_for) {
-    // Found OS 0.9: a bank of a kit leaves this kit's pad note map (Track::pad_notes) as it is: the map is the whole
-    // kit's, all 128 pads, so one bank of another kit's does not come with it (WHOLE KIT, import_kit(), takes it).
-    KitImport result;
-    const auto& src = from.tracks[track % track_count];
-    std::array<int, sample_slots> mapped;
-    mapped.fill(-2); // -2 not asked yet
-    auto slot = [&](unsigned s) {
-        s %= sample_slots;
-        if (mapped[s] == -2) mapped[s] = from.samples[s].used() ? slot_for(from.samples[s]) : -1;
-        return mapped[s];
-    };
-    for (unsigned k = 0; k < bank_pads; ++k) {
-        const unsigned n = (from_bank % sampler_banks) * bank_pads + k, to = (bank % sampler_banks) * bank_pads + k;
-        PadSound pad = src.pads[n];
-        if (!pad.used()) continue; // an empty pad of the kit leaves this one as it is
-        int s = slot(pad.sample);
-        if (s < 0) { ++result.missing; continue; }
-        pad.sample = uint16_t(s);
-        for (auto& l : pad.layers) { // its layers' files too; a layer without a slot is left out
-            if (!l.used()) continue;
-            int ls = slot(l.sample);
-            if (ls < 0) l = PadLayer {};
-            else l.sample = uint16_t(ls);
-        }
-        if (into.pads[to].used()) ++result.replaced;
-        into.pads[to] = pad;
-        into.pad_fx.at[to] = src.pad_fx.at[n];
-        into.set_pad_muted(to, false);
-        ++result.pads;
-    }
-    into.drop_stale_trims();
-    return result;
-}
-
-std::array<uint8_t, sampler_banks> kit_bank_pads(const Track& kit) {
-    std::array<uint8_t, sampler_banks> count {};
-    for (unsigned n = 0; n < sampler_pads; ++n) if (kit.pads[n].used()) ++count[n / bank_pads];
-    return count;
 }
 
 } // namespace melodee

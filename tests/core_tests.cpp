@@ -8823,6 +8823,7 @@ void pad_sends() {
 
 // Cloud is each pad's own: one pad plays grains while the pad beside it plays plain; PCLD keeps it, BCLD in a bank
 // file; a file from before, whose kit held one Cloud, gives its values to every pad and the kit's go back to their start.
+// Found OS 0.9.1: a loaded project's pads come in with Cloud off (no page reaches it now), their values kept.
 void pad_cloud() {
     SampleData noise = tone_sample();
     SamplerEngine::Table table {};
@@ -8859,7 +8860,9 @@ void pad_cloud() {
     auto loaded_bank = std::make_unique<PatternBank>();
     CHECK(load_project(file, *loaded, *loaded_bank).empty());
     const auto& back = loaded->tracks[2];
-    CHECK(back.pads[1].cloud && back.pads[1].cloud_position == 70 && back.pads[1].cloud_scan == 90 && back.pads[2].plain_cloud());
+    // Found OS 0.9.1: CLOUD is cut from the kit's Stage, so a pad's Cloud goes off as it loads (model/project_file.h
+    // found_kit_rules()); its values come back as saved.
+    CHECK(!back.pads[1].cloud && back.pads[1].cloud_position == 70 && back.pads[1].cloud_scan == 90 && back.pads[2].plain_cloud());
     BankFile saved = bank_of(*project, 2, 0, "Cloud"), read;
     CHECK(load_bank(save_bank(saved), read) && read.pads[1].cloud && read.pads[1].cloud_position == 70 && read.pads[2].plain_cloud());
 
@@ -8870,7 +8873,7 @@ void pad_cloud() {
     CHECK(load_project(file, *loaded, *loaded_bank).empty());
     const auto& old = loaded->tracks[2];
     const auto& info = engine_info(EngineKind::Sampler);
-    CHECK(old.pads[1].cloud && old.pads[2].cloud && old.pads[0].cloud && old.pads[2].cloud_position == 20 && old.pads[2].cloud_density == 90);
+    CHECK(!old.pads[1].cloud && !old.pads[2].cloud && !old.pads[0].cloud && old.pads[2].cloud_position == 20 && old.pads[2].cloud_density == 90); // off (0.9.1)
     CHECK(old.params[sampler::Cloud] == 0 && old.params[sampler::Position] == info.params[sampler::Position].initial);
 }
 
@@ -10017,8 +10020,8 @@ void generate_files() {
         CHECK(w->tracks[0].generate == GenerateSettings {} && w->tracks[0].pad_notes == chromatic_pad_notes() && w->tracks[2].pad_notes == chromatic_pad_notes());
         CHECK(w->tracks[0].engine == EngineKind::Sampler && w->tracks[0].layout == PadLayout::Generate && w->tracks[2].engine == EngineKind::Sampler);
     }
-    // A whole track's copy (undo, track copy, swap: Track by value) carries both; WHOLE KIT takes the kit's map, a bank of
-    // the kit leaves the map as it was.
+    // A whole track's copy (undo, track copy, swap: Track by value) carries both; a kit loaded whole takes the kit's map,
+    // a bank file leaves the map as it was (Found OS 0.9.1: LOAD KIT's banks of a kit, import_kit_bank, are cut).
     {
         Track copy = back->tracks[0];
         CHECK(copy.generate == kept && copy.pad_notes == kept_map);
@@ -10037,8 +10040,6 @@ void generate_files() {
         load_sound(banked, EngineKind::Sampler, 0);
         banked.pad_notes[1] = 50;
         const PadNotes before = banked.pad_notes;
-        import_kit_bank(*other, 1, 0, 0, banked, slot_for);
-        CHECK(banked.pads[0].used() && banked.pad_notes == before);
         BankFile file = bank_of(*other, 1, 0, "A");
         Track filed;
         load_sound(filed, EngineKind::Sampler, 0);
