@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Sample Found
 #include "melodee/model/sequence_columns.h"
+#include "melodee/model/scales.h"
 #include "melodee/model/scene_links.h"
 #include <algorithm>
 #include <bitset>
@@ -86,6 +87,8 @@ void make_blank(Project& project, PatternBank& bank, unsigned n, unsigned bars) 
         p.length = length;
         p.free = false;
         p.fit_lanes();
+        // Found OS 0.10.3: a Generate kit is off in a new sequence (its notes only; B1 GROOVE turns it on there).
+        if (generate_pads(project.tracks[t])) project.tracks[t].generate.printed.set(n);
     }
     auto& scene = project.scenes[n];
     scene.tempo = uint16_t(std::clamp<unsigned>(project.home_tempo, 300, 3000));

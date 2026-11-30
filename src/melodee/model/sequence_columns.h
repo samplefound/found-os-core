@@ -39,7 +39,8 @@ uint32_t whole_bars(uint32_t ticks, uint32_t bar, uint32_t most);
 // `p` left as it was) when `length` is shorter than its own.
 bool write_out(Pattern& p, uint32_t length, unsigned* hidden = nullptr, unsigned* dropped = nullptr);
 // Sequence n made blank (picked while blank, or a new project's first): every track's pattern n empty at `bars` bars,
-// not Free; its tempo the project's home tempo, its key and scale the project's (scene_home).
+// not Free; its tempo the project's home tempo, its key and scale the project's (scene_home); Generate off on every
+// Generate kit (Found OS 0.10.3: GenerateSettings::printed set).
 void make_blank(Project& project, PatternBank& bank, unsigned n, unsigned bars = blank_sequence_bars);
 
 // What opening a file did to its sequences (load_project(), own_sequences()).
