@@ -2636,10 +2636,9 @@ void mtc_in() {
         // A locate within 20 ms of where it is: no jump.
         mtc(1, master + 5 + 5 * 128 / 44100.0, frame); render();
         CHECK(host.mtc_places() == 2);
-        // BPM per pattern: pattern 1 at 90 BPM leads, so 2 s is tick 288.
+        // A sequence's own tempo (Found OS 0.10, where BPM per pattern was): 90 BPM, so 2 s is tick 288.
         host.send({Command::Type::Stop});
-        host.send({Command::Type::PatternTempo, 0, 0, 0, 900});
-        host.send({Command::Type::SeqTempo, 0, 0, 0, 1});
+        host.send({Command::Type::SceneTempo, 0, 0, 0, 900}); // stopped: at once
         render();
         CHECK(!host.playing() && !host.mtc_following());
         host.send({Command::Type::Play});
@@ -2647,7 +2646,7 @@ void mtc_in() {
         render();
         CHECK(host.ticks() >= 288 && host.ticks() <= 289);
         host.send({Command::Type::Stop});
-        host.send({Command::Type::SeqTempo, 0, 0, 0, 0});
+        host.send({Command::Type::Tempo, 0, 0, 0, 1200}); // the project's again
         // The song: bar 5 and a beat; then round its loop (bars 3-4); past its end (no loop) it stops.
         Clip clip; clip.track = 0; clip.pattern = 0; clip.bar = 0; clip.bars = 8;
         host.send([&] { Command c {Command::Type::SongClip}; c.index = 0; c.clip = clip; return c; }());

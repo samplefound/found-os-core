@@ -3,6 +3,7 @@
 #include "melodee/shell/project_kits.h"
 #include "melodee/engine/engine_info.h"
 #include "melodee/model/scales.h"
+#include "melodee/model/sequence_columns.h"
 #include <cstdio>
 
 namespace melodee {
@@ -13,6 +14,10 @@ void starting_project(Project& project, PatternBank& patterns) {
     project.tempo = 1200;
     project.root = 0; project.scale = chromatic_scale; // C Chromatic
     patterns.clear();
+    // Found OS 0.10: its home tempo, key and scale are these, and sequence 1, in hand, a blank one made (4 bars at the
+    // home tempo, model/sequence_columns.h).
+    project.home_tempo = project.tempo; project.home_root = project.root; project.home_scale = project.scale;
+    make_blank(project, patterns, 0);
 }
 
 int kit_track(const Project& from) {

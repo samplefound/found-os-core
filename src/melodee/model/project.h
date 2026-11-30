@@ -269,11 +269,19 @@ struct Song {
 // and a tempo of its own (0: none; tenths of a BPM) taking over on that bar, and a colour (issue 19) its cell and pad
 // show (0: none; 1-16 a track colour, ui/shades.h). Which pattern each track plays in it, and whether the track is
 // muted in it, is the track's (Track::in_scene and scene_mutes, model/scene_links.h).
+// Found OS 0.10 (Worn PK, 2026-11-29: "Once these are set, the user can change the tempo ... for each sequence. they can
+// also change the key/scale for a sequence"): a sequence owns its notes (model/sequence_columns.h), and has its own
+// tempo (set from the project's home tempo when it is first made; 0 only on one never made, which plays at the home
+// tempo), key and scale (scene_home: the project's home key or scale, which it follows). SCNE keeps the key and scale
+// after the color, where older builds stop reading.
+constexpr uint8_t scene_home = 255;
 struct Scene {
     char name[12] {};
     uint16_t tempo = 0;
     uint8_t colour = 0;
-    bool plain() const { return !name[0] && !tempo && !colour; }
+    uint8_t root = scene_home, scale = scene_home; // Found OS 0.10: its own key (0 C .. 11 B) and scale, or the project's
+    bool own_key() const { return root != scene_home || scale != scene_home; }
+    bool plain() const { return !name[0] && !tempo && !colour && !own_key(); }
     void set_name(const char* text) {
         unsigned n = 0;
         for (; n + 1 < sizeof(name) && text[n]; ++n) name[n] = text[n];
@@ -497,10 +505,13 @@ struct Project {
     // made one. Every member is {} or its own default, so a new Project is zeros but for those, as before.
     Project();
     char name[32] = "Untitled";
-    uint16_t tempo = 1200;  // tenths of a BPM; the global tempo
+    // tenths of a BPM. Found OS 0.10: the live tempo, the sequence in hand's (Scene::tempo); root and scale below are
+    // its key and scale. The project's own ("home") ones are home_tempo, home_root and home_scale, at the end.
+    uint16_t tempo = 1200;
     // BPM per pattern (B2 on Patterns): with seq_tempo on, launching pattern n
     // (any track, or the column) plays at pattern_tempo[n]; 0 is not set yet,
-    // which plays at the global tempo.
+    // which plays at the global tempo. Found OS 0.10: no longer used (each sequence has its own tempo); an older file's
+    // are read so its conversion can give them to its sequences (model/sequence_columns.h), then cleared.
     bool seq_tempo = false;
     std::array<uint16_t, pattern_count> pattern_tempo {};
     uint8_t signature = common_time; // index into time_signatures
@@ -543,6 +554,18 @@ struct Project {
     std::array<Submix, sub_count> subs {};
     Strip master_strip, input_strip;
     bool input_wet = false; // the mixer's input: takes, Audio Recall and the input meter after its strip (else before)
+    // Found OS 0.10 (Worn PK, 2026-11-29: "when you start a project a couple of questions pop up. Project Tempo? Project
+    // Key? Project Scale?"): the project's own tempo, key and scale, where every sequence starts (HOME in the file).
+    uint16_t home_tempo = 1200;
+    uint8_t home_root = 2, home_scale = 0;
+    // Whether its sequences own their notes (sequence n is pattern n on every track, one length a sequence): every
+    // project here, and an older file once converted; false only for an older file that could not be (it is played
+    // and written back as it came, model/sequence_columns.h).
+    bool owned = true;
+    // Found OS 0.10: sequence n's tempo, key and scale as it plays them (its own, else the project's home ones).
+    unsigned scene_tempo(unsigned n) const { const unsigned own = scenes[n % pattern_count].tempo; return own ? own : home_tempo; }
+    unsigned scene_root(unsigned n) const { const unsigned own = scenes[n % pattern_count].root; return own == scene_home ? home_root : own; }
+    unsigned scene_scale(unsigned n) const { const unsigned own = scenes[n % pattern_count].scale; return own == scene_home ? home_scale : own; }
     // A strip by its number (strip_input, strip_sub; tracks, buses and the master as their chains).
     Strip& strip(unsigned n) {
         if (n < track_count) return tracks[n].strip;
@@ -564,11 +587,9 @@ struct Project {
     unsigned bar_ticks() const { return bar_ticks_of(time_signature()); }
     unsigned beat_ticks() const { return ticks_per_quarter * 4 / time_signature().unit; }
     uint32_t max_length() const { return max_bars * bar_ticks(); }
-    // The tempo pattern n plays at (tenths of a BPM).
-    unsigned tempo_of(unsigned pattern) const {
-        unsigned own = pattern_tempo[pattern % pattern_count];
-        return seq_tempo && own ? own : tempo;
-    }
+    // The tempo pattern n plays at (tenths of a BPM). Found OS 0.10: the live tempo (BPM per pattern is gone; each
+    // sequence's own tempo goes live as it takes over).
+    unsigned tempo_of(unsigned) const { return tempo; }
 };
 
 // Whether entry `entry` of Project::plugins is played by a PLUGIN track or sits in a chain (a sampler pad's own chain

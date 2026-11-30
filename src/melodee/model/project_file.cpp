@@ -6,6 +6,7 @@
 #include "melodee/model/pad_params.h"
 #include "melodee/model/scene_links.h"
 #include "melodee/model/scales.h"
+#include "melodee/model/sequence_columns.h"
 #include "melodee/engine/engine_info.h"
 #include "melodee/engine/midi_engine.h"
 #include "melodee/engine/sampler.h"
@@ -238,6 +239,12 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
     auto at = w.begin("PROJ");
     w.text(project.name); w.u16(project.tempo); w.u8(project.swing); w.u8(project.root); w.u8(project.scale);
     w.end(at);
+    if (project.owned) { // Found OS 0.10: its sequences own their notes (model/sequence_columns.h); the home tempo, key, scale
+        at = w.begin("HOME");
+        w.u8(1); // the section's version; a later one adds after these
+        w.u16(project.home_tempo); w.u8(project.home_root); w.u8(project.home_scale);
+        w.end(at);
+    }
     at = w.begin("PVER"); // which engine parameters TRAK's values cover
     w.u8(params_version);
     w.end(at);
@@ -807,9 +814,19 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         if (scene.plain()) continue;
         at = w.begin("SCNE");
         w.u8(n); w.text(scene.name); w.u16(scene.tempo); w.u8(scene.colour);
+        w.u8(scene.root); w.u8(scene.scale); // Found OS 0.10: its own key and scale (scene_home: the project's); older builds stop before
         w.end(at);
     }
     { // sequence links (model/scene_links.h): the scene in hand, the tracks off, each track's pattern in each scene
+        // Found OS 0.10: a project whose sequences own their notes keeps no links; for older builds each sequence in use
+        // keeps its own number on every used track (columns), so they play the same notes in each sequence.
+        std::array<std::array<uint8_t, pattern_count>, track_count> links {};
+        for (unsigned t = 0; t < track_count; ++t) links[t] = project.tracks[t].in_scene;
+        if (project.owned)
+            for (unsigned n = 0; n < pattern_count; ++n) {
+                const bool used = sequence_used(project, patterns, n);
+                for (unsigned t = 0; t < track_count; ++t) links[t][n] = used && project.tracks[t].used() ? uint8_t(n + 1) : uint8_t(0);
+            }
         at = w.begin("SEQL");
         w.u8(2); // the section's version: 2 adds the mutes kept in each scene
         w.u8(project.scene);
@@ -817,18 +834,17 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         unsigned listed = 0;
         for (unsigned t = 0; t < track_count; ++t) {
             const auto& track = project.tracks[t];
-            if (track.off) off = uint16_t(off | 1u << t);
-            for (auto v : track.in_scene) if (v) { ++listed; break; }
+            if (track.off && !project.owned) off = uint16_t(off | 1u << t);
+            for (auto v : links[t]) if (v) { ++listed; break; }
         }
         w.u16(off);
         w.u8(uint8_t(listed));
         for (unsigned t = 0; t < track_count; ++t) {
-            const auto& track = project.tracks[t];
             bool any = false;
-            for (auto v : track.in_scene) any |= v != 0;
+            for (auto v : links[t]) any |= v != 0;
             if (!any) continue;
             w.u8(uint8_t(t));
-            for (auto v : track.in_scene) w.u8(v);
+            for (auto v : links[t]) w.u8(v);
         }
         unsigned muted = 0; // version 2: each track's mutes, a bit a scene (Track::scene_mutes)
         for (const auto& track : project.tracks) for (auto bits : track.scene_mutes) if (bits) { ++muted; break; }
@@ -955,13 +971,14 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
 }
 
 std::string load_project(const std::vector<uint8_t>& data, Project& target, PatternBank& target_patterns, unsigned* version,
-                         std::array<std::vector<uint8_t>, max_plugins>* states, PrintTable* target_prints) {
+                         std::array<std::vector<uint8_t>, max_plugins>* states, PrintTable* target_prints, SequenceOpen* opened) {
     std::array<std::vector<uint8_t>, max_plugins> plugin_states;
     PrintTable prints;
     unsigned file_version = 0;
     bool keygroups_known = false; // KGVR: saved since keygroup tracks
     bool links_known = false;     // SEQL: saved since sequence links
     bool mutes_known = false;     // SEQL version 2: saved since scenes keep mutes
+    bool home_known = false;      // HOME: saved since Found OS 0.10, its sequences owning their notes
     std::bitset<track_count> kinds_known; // KITK: the kits whose kind is saved (Found OS 0.9.1)
     std::array<std::bitset<pattern_count>, track_count> played_on; // KEPT: patterns whose punches may reach past their end
     if (data.size() < 8 || std::memcmp(data.data(), magic, 8)) return "not a Found OS project";
@@ -1010,6 +1027,12 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             tr.levels = r.u8() != 0; tr.levels_pad = uint8_t(r.u8() % sampler_pads); tr.levels_kind = uint8_t(r.u8() % 6); // LevelsKind: Velocity, Scale, Tune, Filter, Loop, Zones
             unsigned used = r.u8();
             for (unsigned k = 0; k < used && r.ok; ++k) read_pad(r, tr.pads.data(), sampler_pads);
+        } else if (name == "HOME") { // Found OS 0.10: the home tempo, key and scale; without it an older file, converted below
+            const unsigned home = r.u8();
+            if (home < 1) continue;
+            home_known = true;
+            project->home_tempo = uint16_t(std::clamp<unsigned>(r.u16(), 300, 3000));
+            project->home_root = uint8_t(r.u8() % 12); project->home_scale = uint8_t(r.u8());
         } else if (name == "PVER") {
             file_version = r.u8();
         } else if (name == "KGVR") {
@@ -1471,6 +1494,8 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             unsigned tempo = r.u16();
             scene.tempo = uint16_t(tempo ? std::clamp(tempo, 300u, 3000u) : 0);
             if (!r.done()) scene.colour = uint8_t(std::min(r.u8(), 16u)); // older files end here: none
+            if (!r.done()) { const unsigned root = r.u8(); scene.root = uint8_t(root < 12 ? root : scene_home); } // Found OS 0.10: its key
+            if (!r.done()) scene.scale = uint8_t(r.u8());
             if (r.ok && n < pattern_count) project->scenes[n] = scene;
         } else if (name == "SEQL") { // sequence links (model/scene_links.h); without it the scenes are columns (keep_columns)
             const unsigned seql = r.u8();
@@ -1861,6 +1886,27 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
         found_kit_rules(tr);
     }
     for (auto& tr : project->tracks) found_track_rules(tr); // Found OS: no Melodee chords, instruments one note a pad (model/scales.h)
+    // Found OS 0.10: sequences own their notes. A file from before converts (model/sequence_columns.h); one from here
+    // keeps no links in memory (its SEQL is columns, for older builds). Either way the sequence in hand's tempo, key
+    // and scale are the live ones.
+    SequenceOpen report;
+    const bool as_was = opened && opened->as_was; // a tool's look at an older file as its build kept it
+    for (auto& s : project->scenes) if (s.scale != scene_home && s.scale >= scales().size()) s.scale = scene_home;
+    if (project->home_scale >= scales().size()) project->home_scale = 0;
+    if (!home_known) {
+        if (!as_was) own_sequences(*project, *patterns, &prints, report);
+        if (as_was || report.refused) project->owned = false;
+    } else {
+        for (auto& tr : project->tracks) { tr.in_scene = {}; tr.off = false; }
+        project->owned = true;
+    }
+    if (project->owned) { // where the sequence in hand has its own (a sequence made here always has its tempo)
+        const auto& s = project->scenes[project->scene % pattern_count];
+        if (s.tempo) project->tempo = uint16_t(std::clamp<unsigned>(s.tempo, 300, 3000));
+        if (s.root != scene_home) project->root = uint8_t(s.root % 12);
+        if (s.scale != scene_home) project->scale = s.scale;
+    }
+    if (opened) *opened = report;
     target = *project;
     target_patterns = *patterns;
     if (version) *version = file_version;

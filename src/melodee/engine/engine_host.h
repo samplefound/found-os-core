@@ -280,6 +280,10 @@ public:
     // Roadmap P5: how many follow actions have come on a track, and the tracks a STOP left silent (a bit each).
     uint32_t follows_of(unsigned track) const { return follows_now[track % track_count].load(std::memory_order_relaxed); }
     uint32_t stopped_tracks() const { return stopped_now.load(std::memory_order_relaxed); }
+    // Found OS 0.10 (a sequence owns its notes): the tick the patterns playing began on, every track's together: the bar
+    // a launch took over on, or 0 from Play, Locate and MTC's place (each from the patterns' top). Its passes count
+    // from here, so the shell knows where the sequence playing ends (shell/chain_jobs.cpp).
+    uint32_t launched_at() const { return launch_tick.load(std::memory_order_relaxed); }
     bool punching() const { return punch_on.load(std::memory_order_relaxed); }
     EffectKind pad_fx_kind(unsigned track, unsigned pad, unsigned slot) const { // for tests
         return (*pad_fx)[track % track_count][pad % sampler_pads][slot % pad_slots].kind();
@@ -1274,6 +1278,7 @@ private:
     std::atomic<unsigned> kept_on {0}; // pad-fx C
     std::array<std::atomic<uint32_t>, track_count> follows_now {}; // roadmap P5
     std::atomic<uint32_t> stopped_now {0};
+    std::atomic<uint32_t> launch_tick {0}; // Found OS 0.10: launched_at()
 };
 
 } // namespace melodee

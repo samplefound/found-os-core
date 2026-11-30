@@ -38,7 +38,7 @@ void print_project(Project& project, PatternBank& bank, unsigned track, unsigned
 
     // The project as new, with only what one track's sound hears of it.
     auto out = std::make_unique<Project>();
-    out->tempo = uint16_t(project.tempo_of(p));
+    out->tempo = uint16_t(project.scenes[p % pattern_count].tempo ? project.scenes[p % pattern_count].tempo : project.tempo_of(p)); // Found OS 0.10: its sequence's
     out->signature = project.signature;
     out->swing = project.swing;
     out->root = project.root;

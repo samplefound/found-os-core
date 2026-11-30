@@ -1036,6 +1036,7 @@ std::string export_mpc3_project(const Project& project, const PatternBank& patte
     static const Pattern silent {};
     auto kept_of = [&](const Written& w, unsigned n) { return export_pattern(project, w.index, n); };
     std::vector<juce::var> numbered(pattern_count);
+    bool own_tempos = false; // Found OS 0.10: a sequence at a tempo of its own
     for (int p = int(pattern_count) - 1; p >= 0; --p) {
         uint32_t longest = 0;
         bool any = false;
@@ -1050,7 +1051,10 @@ std::string export_mpc3_project(const Project& project, const PatternBank& patte
         const int pulses = int(std::max<uint32_t>(longest, 1) * mpc_ticks_per_tick);
         char title[24];
         std::snprintf(title, sizeof(title), "Sequence %02d", p + 1);
-        const unsigned tempo = project.seq_tempo && project.pattern_tempo[size_t(p)] ? project.pattern_tempo[size_t(p)] : project.tempo;
+        // Found OS 0.10: the sequence's own tempo (Scene::tempo); a project from before, BPM per pattern's or the project's.
+        const unsigned tempo = project.scenes[size_t(p)].tempo ? project.scenes[size_t(p)].tempo
+                             : project.seq_tempo && project.pattern_tempo[size_t(p)] ? project.pattern_tempo[size_t(p)] : project.tempo;
+        own_tempos = own_tempos || tempo != project.tempo;
         numbered[size_t(p)] = make_sequence(p, title, tempo, pulses,
             [&](const Written& w) -> const Pattern& {
                 const int kept = kept_of(w, unsigned(p));
@@ -1121,7 +1125,7 @@ std::string export_mpc3_project(const Project& project, const PatternBank& patte
         if (!file.empty() && write_mpc_slices((data_folder / file).string(), project.chops[n], false)) ++report.chops;
     }
     put(data, "samples", samples_of(files.all()));
-    put(data, "masterTempoEnabled", !project.seq_tempo);
+    put(data, "masterTempoEnabled", !project.seq_tempo && !own_tempos); // Found OS 0.10: off where a sequence has a tempo of its own
     put(data, "masterTempo", real(project.tempo / 10.0));
     // The song is what plays first when there is one, else the pattern the first track plays.
     put(data, "currentSequence", whole(song_key >= 0 ? song_key : int(project.tracks[written.front().index].pattern % pattern_count)));

@@ -695,6 +695,15 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
     project.tempo = tenths(number(data, "masterTempo", 120));
     for (const auto& [n, sequence] : sequences) project.pattern_tempo[n] = tenths(number(*sequence, "bpm", 120));
     if (!master && sequences.count(current)) project.tempo = project.pattern_tempo[current];
+    // Found OS 0.10: each sequence's own tempo (model/project.h Scene), the project's its home one; and every track's
+    // pattern n the sequence's length, the MPC's one length a sequence (model/sequence_columns.h).
+    project.home_tempo = tenths(number(data, "masterTempo", 120));
+    project.home_root = uint8_t(project.root % 12); project.home_scale = project.scale;
+    for (const auto& [n, sequence] : sequences) {
+        project.scenes[n].tempo = uint16_t(master ? project.home_tempo : project.pattern_tempo[n]);
+        const uint32_t ticks = uint32_t(std::clamp<int64_t>(int64_t(number(*sequence, "lengthPulses", 3840) / mpc_ticks_per_tick), 1, project.max_length()));
+        for (unsigned t = used; t < track_count; ++t) { patterns.at[t][n].length = ticks; patterns.at[t][n].free = false; }
+    }
     if (sequences.count(current))
         for (unsigned t = 0; t < used; ++t) project.tracks[t].pattern = uint8_t(current);
     // Each sequence's own name, as Sequences shows it.

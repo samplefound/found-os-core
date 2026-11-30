@@ -22,8 +22,11 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
 // Empty on success; on failure the targets are left as they were.
 // `version`: the file's params_version (limits.h), 0 when it predates it. `states`: the plug-ins' states, when wanted.
 // `prints`: the project's prints, when wanted (none in a file from before them).
+// `opened` (Found OS 0.10): what opening did to its sequences: an older file's converted (model/sequence_columns.h).
+struct SequenceOpen;
 std::string load_project(const std::vector<uint8_t>& data, Project& project, PatternBank& patterns, unsigned* version = nullptr,
-                         std::array<std::vector<uint8_t>, max_plugins>* states = nullptr, PrintTable* prints = nullptr);
+                         std::array<std::vector<uint8_t>, max_plugins>* states = nullptr, PrintTable* prints = nullptr,
+                         SequenceOpen* opened = nullptr);
 
 // Found OS 0.9.1: a kit as Found OS plays it, after a file or another kit: every pad's Cloud off, the kit filter open,
 // and on a Drum track Follow off (pages its Stage no longer has; a Sample track keeps FOLLOW). load_project() and

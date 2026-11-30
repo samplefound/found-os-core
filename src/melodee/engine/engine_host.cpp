@@ -271,9 +271,9 @@ void EngineHost::set_audio_format(double frames_a_second, uint64_t latency_frame
 }
 
 void EngineHost::follow_tempo() {
-    unsigned own = pattern_tempo[lead % pattern_count];
-    // MIDI clock in leads; then the song's tempo lane while the song plays (roadmap P5); then BPM per pattern.
-    uint16_t now = uint16_t(ext_on && ext_tempo ? ext_tempo : song_mode && lane_tempo ? lane_tempo : seq_tempo && own ? own : global_tempo);
+    // MIDI clock in leads; then the song's tempo lane while the song plays (roadmap P5). Found OS 0.10: no BPM per
+    // pattern (each sequence's tempo comes as the global one, SceneTempo, on the bar it takes over).
+    uint16_t now = uint16_t(ext_on && ext_tempo ? ext_tempo : song_mode && lane_tempo ? lane_tempo : global_tempo);
     if (now == tempo) return;
     tempo = now;
     for (auto& s : slots) s.sampler.set_tempo(tempo);
@@ -1088,6 +1088,7 @@ void EngineHost::apply(const Command& c) {
         const auto& other = slots[c.index % track_count];
         if (c.index < track_count && c.index != t && !other.silent) slot.start = other.start; // the track it fits: from its top
         else slot.start = tick_now - (tick_now - slot.start) % std::max<uint32_t>(patterns[t][slot.pattern]->length, 1);
+        launch_tick.store(slot.start, std::memory_order_relaxed); // Found OS 0.10: the sequence counts from its take's top
         fit_kept(t);    // pad-fx C: its punches as it counts now
         plan_follow(t); // roadmap P5: counted from its top again
         break;
@@ -1132,6 +1133,7 @@ void EngineHost::apply(const Command& c) {
         count_rest.store(count_left, std::memory_order_relaxed);
         count_from.store(tick_now, std::memory_order_relaxed);
         tick_count.store(tick_now, std::memory_order_relaxed); // not the last run's count while the count-in plays
+        launch_tick.store(0, std::memory_order_relaxed);       // Found OS 0.10: every pattern from its top
         loop_restart = true;
         for (auto& s : slots) {
             if (s.off_queued) { s.off = true; s.off_queued = false; }
@@ -1217,6 +1219,7 @@ void EngineHost::apply(const Command& c) {
         for (unsigned t = 0; t < track_count; ++t) fit_kept(t);    // pad-fx C: a kept punch the new place is not in lets go
         for (unsigned t = 0; t < track_count; ++t) plan_follow(t); // roadmap P5: counted from the patterns' top again
         tick_count.store(tick_now, std::memory_order_relaxed);
+        launch_tick.store(0, std::memory_order_relaxed); // Found OS 0.10: every pattern from its top
         break;
     case Type::Recorded: {
         Speed sp = speed_of(speeds_now[c.track % track_count].load(std::memory_order_relaxed)); // written ticks to played ones
@@ -2134,10 +2137,12 @@ double EngineHost::tick_samples(uint32_t at) const {
 
 void EngineHost::bar_start() {
     if (!song_mode) {
+        bool launched = false;
         for (unsigned t = 0; t < track_count; ++t) {
             auto& slot = slots[t];
             if (slot.off_queued) { slot.off_queued = false; slot.off = true; stop_track(t); continue; } // off (sequence links)
             if (slot.queued == 255) continue;
+            launched = true;
             // A MIDI track that read this launch ahead (play_ahead()) sent these already, ahead of the notes it sent.
             const bool sent = slot.kind == EngineKind::Midi && slot.ahead_bar == tick_now && slot.ahead_queued == slot.queued;
             if (slot.kind == EngineKind::Midi && slot.queued != slot.pattern && !sent) midi_all_off(t, early_frame(t)); // the old pattern's notes end
@@ -2150,6 +2155,7 @@ void EngineHost::bar_start() {
             if (slot.silent) { slot.silent = false; stopped_now.fetch_and(~(1u << t), std::memory_order_relaxed); } // after a STOP (roadmap P5)
             plan_follow(t);
         }
+        if (launched) launch_tick.store(tick_now, std::memory_order_relaxed); // Found OS 0.10: the sequence's passes count from here
         if (scene_tempo) { global_tempo = scene_tempo; scene_tempo = 0; } // roadmap P5: a scene's, with its patterns
         scene_mutes_now(); // and its mutes
         follow_tempo(); // BPM per pattern: the one launched last leads
@@ -2181,13 +2187,17 @@ void EngineHost::stop_track(unsigned t) {
     stopped_now.fetch_or(1u << (t % track_count), std::memory_order_relaxed);
 }
 
+// Found OS 0.10: follow actions are cut (plan_follow()).
+constexpr bool follow_actions_cut = true;
+
 // Roadmap P5: what follows the pattern track t plays, from where it started (patterns, not the song; not a chained
 // or stopped track): the dice say which action and after how many stretches (model/follow.h). A plan already passed
 // (Play from a place, Locate) comes at the next stretch from here.
 void EngineHost::plan_follow(unsigned t) {
     auto& slot = slots[t % track_count];
     slot.follow_do = 0;
-    if (song_mode || slot.chained || slot.silent) return;
+    // Found OS 0.10: follow actions are cut (Worn PK, 2026-11-27, q2): a file's are read and kept, never played.
+    if (follow_actions_cut || song_mode || slot.chained || slot.silent) return;
     const Pattern& pattern = *patterns[t % track_count][slot.pattern % pattern_count];
     unsigned action = 0, stretches = 0;
     if (!follow_plan(pattern.follow, dice, action, stretches)) return;
@@ -2282,6 +2292,7 @@ void EngineHost::mtc_place(double seconds) {
         tick_now = at;
         for (auto& s : slots) s.start = 0;
         for (unsigned t = 0; t < track_count; ++t) fit_kept(t); // pad-fx C: as Locate
+        launch_tick.store(0, std::memory_order_relaxed); // Found OS 0.10: every pattern from its top
     }
     tick_count.store(tick_now, std::memory_order_relaxed);
     restart_ahead();
