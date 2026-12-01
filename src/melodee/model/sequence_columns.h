@@ -42,6 +42,11 @@ bool write_out(Pattern& p, uint32_t length, unsigned* hidden = nullptr, unsigned
 // not Free; its tempo the project's home tempo, its key and scale the project's (scene_home); Generate off on every
 // Generate kit (Found OS 0.10.3: GenerateSettings::printed set).
 void make_blank(Project& project, PatternBank& bank, unsigned n, unsigned bars = blank_sequence_bars);
+// Found OS 0.10.4, START (shell/scene_jobs.cpp): `p` turned `by` ticks earlier round its length, so what was at `by`
+// is at its top and what lay before it follows at the end: its notes, Motion points and kept punch-ins (one reaching
+// past the end then in two parts, as lay_punch() lays it). A key looping on a length of its own, and anything past the
+// end, stay as they are. False when nothing moved.
+bool rotate_pattern(Pattern& p, uint32_t by);
 
 // What opening a file did to its sequences (load_project(), own_sequences()).
 struct SequenceOpen {

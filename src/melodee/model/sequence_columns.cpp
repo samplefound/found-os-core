@@ -95,6 +95,29 @@ void make_blank(Project& project, PatternBank& bank, unsigned n, unsigned bars) 
     scene.root = scene.scale = scene_home;
 }
 
+bool rotate_pattern(Pattern& p, uint32_t by) {
+    const uint32_t length = p.length;
+    if (!length || !(by %= length)) return false;
+    const auto turn = [&](uint32_t tick) { return (tick + length - by) % length; };
+    bool moved = false;
+    for (auto& e : p.events)
+        if (e.tick < length && !p.own_lane(e.key)) { e.tick = turn(e.tick); moved = true; }
+    p.sort();
+    for (auto& m : p.motion)
+        if (m.tick < length) { m.tick = turn(m.tick); moved = true; }
+    p.sort_motion();
+    std::vector<PatternPunch> punches;
+    for (auto k : p.punches) {
+        if (k.tick >= length) { punches.push_back(k); continue; }
+        k.tick = turn(k.tick);
+        lay_punch(punches, k, length);
+        moved = true;
+    }
+    std::stable_sort(punches.begin(), punches.end(), [](const PatternPunch& a, const PatternPunch& b) { return a.tick < b.tick; });
+    p.punches = std::move(punches);
+    return moved;
+}
+
 std::string SequenceOpen::notice() const {
     if (refused) return "Too many patterns to convert: opened as it was";
     if (!converted || columns) return {};
