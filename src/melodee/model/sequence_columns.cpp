@@ -119,11 +119,11 @@ bool rotate_pattern(Pattern& p, uint32_t by) {
 }
 
 std::string SequenceOpen::notice() const {
-    if (refused) return "Too many patterns to convert: opened as it was";
+    if (refused) return "Not converted: opened as it was"; // the screen's notice holds 31 characters
     if (!converted || columns) return {};
+    if (song_inexact) return "Converted: " + std::to_string(song_inexact) + " song clips differ"; // the warning first
     std::string text = "Converted to sequences";
     if (orphans + song_own) text += ", " + std::to_string(orphans + song_own) + " new";
-    if (song_inexact) text += "; " + std::to_string(song_inexact) + " song clips differ";
     return text;
 }
 
