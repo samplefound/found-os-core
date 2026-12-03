@@ -171,8 +171,10 @@ bool is_drum_program(const std::string& path) {
 
 std::string program_preview(const std::string& path) {
     const fs::path where(path);
-    // Expansions name it after the program file ("Kit.xpm.mp3", "Kit.xpm.wav"); some after its name alone.
-    for (const auto& name : {where.filename().string(), where.stem().string()})
+    // Expansions name it after the program file ("Kit.xpm.mp3", "Kit.xpm.wav"); some after its name alone. Found OS
+    // 0.10.11: a kit made on the Mac from an MPC 3 track (Sample Found's xtd2xpm.py, the .xpm beside its .xtd) keeps the
+    // track's preview, "Kit.xtd.wav", which Akai's MPC 3 packs ship (Worn PK, 2026-12-02: "Change Found OS").
+    for (const auto& name : {where.filename().string(), where.stem().string(), where.stem().string() + ".xtd"})
         for (const char* kind : {".mp3", ".wav"}) {
             auto found = found_beside(where.parent_path(), "[Previews]/" + name + kind);
             if (!found.empty()) return found.string();
