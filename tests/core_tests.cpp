@@ -41,6 +41,8 @@
 #include "melodee/engine/auto_probe.h"
 #include "melodee/engine/external_notes.h"
 #include "melodee/engine/release_fit.h"
+#include "melodee/engine/release_curve.h"
+#include "melodee/model/pad_params.h"
 #include "melodee/model/card_folders.h"
 #include "melodee/shell/auto_sample.h"
 #include "melodee/engine/loop_find.h"
@@ -3372,7 +3374,8 @@ void sfz_reader() {
         CHECK(read.envelope.release == 0.001 + 2 * 0.35);
         CHECK(sharp.zone.release == 0 && loud.zone.release == 0);
         CHECK(first.zone.release == sfz_release_step(1.3) - sfz_release_step(0.701));
-        CHECK(last.zone.release == 100 - sfz_release_step(0.701));
+        // 10.7 s, kept since Found OS 0.10.13's RELEASE curve (step 86 of 100); Melodee's capped it at 5 s, step 100
+        CHECK(last.zone.release == sfz_release_step(10.701) - sfz_release_step(0.701) && sfz_release_step(10.701) == 86);
         CHECK(read.velocity == 100);
         for (auto& name : read.ignored) CHECK(name.rfind("label_", 0) != 0 && name.rfind("set_", 0) != 0);
         CHECK(!read.ignored.count("ampeg_release_oncc72") && !read.ignored.count("cutoff") && read.ignored.count("ampeg_releasecc64"));
@@ -10660,7 +10663,97 @@ void live_source_hook() {
 
 } // namespace
 
+// Found OS 0.10.13: RELEASE, the amp and filter envelopes', 3 ms to 20 s along x^4 (engine/release_curve.h), played
+// as such, and projects and pad banks from before it keeping their seconds.
+void release_curve() {
+    CHECK(std::fabs(release_seconds(0) - 0.003f) < 1e-6f && std::fabs(release_seconds(100) - 20.003f) < 1e-3f);
+    CHECK(release_seconds(70) < 5.0f && release_seconds(72) > 5.0f);  // 5 s at about 71 %
+    CHECK(release_seconds(46) < 1.0f && release_seconds(48) > 1.0f);  // 1 s at about 47 %
+    CHECK(release_seconds(84) > 9.5f && release_seconds(84) < 10.5f); // 10 s at 84 %
+    for (int v = 0; v < 100; ++v) CHECK(release_seconds(v + 1) > release_seconds(v));
+    for (int v = 0; v <= 100; ++v) CHECK(release_step(release_seconds(v)) == v);
+    CHECK(release_step(0) == 0 && release_step(-1) == 0 && release_step(60) == 100);
+    // Melodee's curve, which older files hold their steps on: each step plays within 10 % of its seconds here.
+    CHECK(std::fabs(release_seconds_v1(100) - 5.003) < 1e-3 && std::fabs(release_seconds_v1(50) - 0.053) < 1e-3);
+    CHECK(release_from_v1(100) == 71 && release_from_v1(20) == 11);
+    for (int v = 0; v <= 100; ++v) {
+        const double was = release_seconds_v1(v), now = release_seconds(release_from_v1(v));
+        CHECK(now > was * 0.9 && now < was * 1.1);
+    }
+    for (int v = 0; v <= 100; ++v) CHECK(std::lround(release_v1_step(release_seconds_v1(v))) == v); // an MPC 3 kit goes out as it did
+    CHECK(release_v1_step(20) == 100 && release_v1_step(0) == 0);
+    CHECK(PadSound {}.release == 11 && PadSound {}.filter_release == 11); // a new pad's 6 ms, as 20 was
+    CHECK(sfz_release_step(20) == 100 && sfz_release_step(5) == 71);      // a program's 5 s no longer the top
+
+    // Played: a held tone let go falls 26 dB over RELEASE's seconds. 0.3 s after the note off, step 71 (5.1 s)
+    // is about 1.5 dB down and step 40 (0.5 s) about 15 dB; Melodee's curve had them 22 dB and gone.
+    auto fall = [](int release) {
+        auto p = std::make_unique<Project>();
+        auto b = std::make_unique<PatternBank>();
+        tone_kit(*p, 0);
+        auto& sound = p->tracks[0].pads[0];
+        sound.play = PadPlay::Gate; sound.release = uint8_t(release);
+        EngineHost host;
+        host.load(*p, *b);
+        auto tone = tone_sample();
+        CHECK(host.offer_sample(0, &tone));
+        std::vector<int32_t> out(256);
+        auto loud = [&](unsigned blocks) {
+            float most = 0;
+            for (unsigned n = 0; n < blocks; ++n) { host.render(out.data(), 128, 1); for (auto x : out) most = std::max(most, std::fabs(x / 2147483648.0f)); }
+            return most;
+        };
+        host.send({Command::Type::NoteOn, 0, 0, uint16_t(sampler_first_note), 100});
+        loud(60);
+        const float held = loud(4);
+        host.send({Command::Type::NoteOff, 0, 0, uint16_t(sampler_first_note)});
+        loud(99); // 0.3 s with the next four
+        const float then = loud(4);
+        return held > 0 && then > 0 ? 20.0f * std::log10(held / then) : 999.0f;
+    };
+    const float slow = fall(71), quick = fall(40);
+    CHECK(slow > 0.8f && slow < 2.5f);
+    CHECK(quick > 11.0f && quick < 19.0f);
+
+    // A project: saved and opened, its steps as they were; from before RELS (as 0.10.12 saved it), each pad read and
+    // each RELEASE move recorded takes the step for the seconds it played. A pad the file did not give keeps 11.
+    auto project = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    tone_kit(*project, 2);
+    auto& pads = project->tracks[2].pads;
+    pads[0].release = 100; pads[0].filter_release = 50; pads[1].release = 71;
+    MotionPoint m;
+    m.tick = 0; m.param = uint8_t(motion_pad_param(PadParam::Release)); m.pad = 0; m.value = 100;
+    bank->at[2][0].length = 384;
+    bank->at[2][0].write_motion(m);
+    auto moved = [](const PatternBank& b) {
+        int value = -1;
+        for (const auto& pattern : b.at[2]) for (const auto& point : pattern.motion) if (point.param == motion_pad_param(PadParam::Release)) value = point.value;
+        return value;
+    };
+    auto file = save_project(*project, *bank);
+    auto back = std::make_unique<Project>();
+    auto back_bank = std::make_unique<PatternBank>();
+    CHECK(load_project(file, *back, *back_bank).empty());
+    const auto& got = back->tracks[2].pads;
+    CHECK(got[0].release == 100 && got[0].filter_release == 50 && got[1].release == 71 && moved(*back_bank) == 100);
+    CHECK(got[9].release == 11);
+    std::string text(file.begin(), file.end());
+    file[text.find("RELS")] = 'X';
+    CHECK(load_project(file, *back, *back_bank).empty());
+    CHECK(got[0].release == 71 && got[0].filter_release == release_from_v1(50) && got[1].release == release_from_v1(71));
+    CHECK(moved(*back_bank) == 71 && got[9].release == 11);
+    // A pad bank, the same.
+    BankFile saved = bank_of(*project, 2, 0, "Releases"), read;
+    CHECK(load_bank(save_bank(saved), read) && read.pads[0].release == 100 && read.pads[0].filter_release == 50 && read.pads[1].release == 71);
+    auto bytes = save_bank(saved);
+    std::string bank_text(bytes.begin(), bytes.end());
+    bytes[bank_text.find("BRLS")] = 'X';
+    CHECK(load_bank(bytes, read) && read.pads[0].release == 71 && read.pads[0].filter_release == release_from_v1(50));
+}
+
 int main() {
+    release_curve(); // Found OS 0.10.13
     generate_layout_model(); // Found OS 0.9: the Generate layout, its files and the live source's hook
     generate_files();
     live_source_hook();

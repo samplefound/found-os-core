@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/engine/sfz.h"
+#include "melodee/engine/release_curve.h"
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -375,7 +376,7 @@ void sfz_share_envelopes(const std::vector<SfzEnvelope>& envelopes, SfzRead& rea
 
 int sfz_attack_step(double seconds) { return time_step(seconds / 0.3); }          // the sampler plays attack * 0.3
 int sfz_decay_step(double seconds) { return time_step(seconds); }
-int sfz_release_step(double seconds) { return time_step((seconds - 0.003) / 0.5); } // and release * 0.5 + 3 ms
+int sfz_release_step(double seconds) { return release_step(seconds); } // Found OS 0.10.13: engine/release_curve.h
 int sfz_percent_step(double percent) { return int(std::lround(std::clamp(percent, 0.0, 100.0))); }
 
 std::optional<int> sfz_note(const std::string& text) {

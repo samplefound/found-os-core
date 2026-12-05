@@ -11,6 +11,7 @@
 // the set, RelativePathType 1).
 #include "melodee/shell/live_export.h"
 #include "melodee/engine/engine_info.h"
+#include "melodee/engine/release_curve.h"
 #include "melodee/engine/midi_engine.h"
 #include "melodee/engine/sfz.h"
 #include "melodee/model/scales.h"
@@ -258,7 +259,7 @@ Voice voice_of(const PadSound& pad, int transpose) {
     v.attack_ms = time_seconds(pad.attack) * 300.0;
     v.decay_ms = pad.decay >= 100 ? 60000 : decay_s * 1000;
     v.sustain = pad.decay >= 100 ? 1.0 : pad.sustain / 100.0;
-    v.release_ms = (time_seconds(pad.release) * 0.5 + 0.003) * 1000;
+    v.release_ms = release_seconds(pad.release) * 1000.0;
     v.fade_in_ms = v.attack_ms;
     // A one shot that decays from its end fades over its decay before the end, as Simpler's One-Shot fades out.
     v.fade_out_ms = v.one_shot && !pad.decay_from_start && pad.decay < 100 ? decay_s * 1000 : 0.1;

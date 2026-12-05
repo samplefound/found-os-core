@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/shell/mpc_project.h"
+#include "melodee/engine/release_curve.h"
 #include "melodee/shell/mpc_wav_slices.h"
 #include "melodee/engine/engine_info.h"
 #include "melodee/engine/dsp.h"
@@ -302,7 +303,7 @@ void read_pad(const juce::var& instrument, const juce::var& layer, unsigned slot
     pad.attack = percent(number(amp["Attack"], "value0"));
     pad.decay = percent(number(amp["Decay"], "value0"));
     pad.sustain = percent(number(amp["Sustain"], "value0", 1));
-    pad.release = percent(number(amp["Release"], "value0"));
+    pad.release = uint8_t(release_from_v1(percent(number(amp["Release"], "value0")))); // its step on Melodee's curve, as before 0.10.13
     pad.decay_from_start = !flag(amp["DecayFromEnd"], "value0", true);
     pad.velocity_sense = percent(number(synth, "velocitySensitivity", 1));
     pad.loop = (flag(layer, "layerLoopModeOverridesSliceLoopMode", true) ? integer(layer, "loopMode") : integer(slice, "LoopMode")) != 0;
@@ -319,7 +320,7 @@ void read_pad(const juce::var& instrument, const juce::var& layer, unsigned slot
         pad.filter_attack = percent(number(env["Attack"], "value0"));
         pad.filter_decay = percent(number(env["Decay"], "value0"));
         pad.filter_sustain = percent(number(env["Sustain"], "value0"));
-        pad.filter_release = percent(number(env["Release"], "value0"));
+        pad.filter_release = uint8_t(release_from_v1(percent(number(env["Release"], "value0"))));
     }
     if (layered) { // the layers' own tune, region and loop are their zones' (engine/keygroup.h)
         pad.start = pad.end = pad.loop_start = 0;

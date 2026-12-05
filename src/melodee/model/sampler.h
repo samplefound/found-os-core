@@ -94,7 +94,7 @@ struct PadSound {
     PadPlay play = PadPlay::OneShot;
     bool reverse = false;
     uint8_t group = 0;            // mute group 1..16, 0 none: pads in a group cut each other
-    uint8_t attack = 0, decay = 100, sustain = 100, release = 20; // 0..100
+    uint8_t attack = 0, decay = 100, sustain = 100, release = 11; // 0..100; release 11 is 6 ms (engine/release_curve.h), as 20 was before
     uint16_t own_tempo = 0;       // tenths of a BPM the region was played at, for Follow; 0 unknown
     // Parity phase 4, the MPC's Sample Mode (the file's PAD4 section).
     bool loop = false;            // Loop: after the end it plays on from the loop point
@@ -107,7 +107,7 @@ struct PadSound {
     bool decay_from_start = false; // One shot: decay from the start (ADSR), else over the decay before the end (MPC's default)
     PadFilter filter = PadFilter::Off;
     uint8_t cutoff = 100, resonance = 0;                                           // 0..100
-    uint8_t filter_attack = 0, filter_decay = 50, filter_sustain = 0, filter_release = 20, filter_amount = 0; // 0..100
+    uint8_t filter_attack = 0, filter_decay = 50, filter_sustain = 0, filter_release = 11, filter_amount = 0; // 0..100
     uint8_t warp = warp_off;      // warp_off, warp_seq, or 50..200 %
     uint8_t beats = 0;            // # Beats for Warp's Seq, 0 from its length
     int16_t gain = 0;             // hundredths of a dB: Normalize (Shift + B2 on Trim)

@@ -18,6 +18,7 @@
 #include "melodee/engine/dsp.h"
 #include "melodee/engine/engine_info.h"
 #include "melodee/engine/keygroup.h"
+#include "melodee/engine/release_curve.h"
 #include "melodee/engine/midi_engine.h"
 #include "melodee/engine/sfz.h"
 #include "melodee/model/sampler.h"
@@ -382,7 +383,7 @@ void fill_sound(const juce::var& instrument, const PadSound& pad, bool muted, in
     put(field(amp, "Attack"), "value0", real(fraction(pad.attack)));
     put(field(amp, "Decay"), "value0", real(fraction(pad.decay)));
     put(field(amp, "Sustain"), "value0", real(fraction(pad.sustain)));
-    put(field(amp, "Release"), "value0", real(fraction(pad.release)));
+    put(field(amp, "Release"), "value0", real(release_v1_step(release_seconds(pad.release)) / 100.0)); // as before 0.10.13 (engine/release_curve.h)
     put(field(amp, "DecayFromEnd"), "value0", !pad.decay_from_start);
     put(field(amp, "OneShot"), "value0", one_shot);
     const auto& filter = field(field(synth, "filterData"), "value0");
@@ -394,7 +395,7 @@ void fill_sound(const juce::var& instrument, const PadSound& pad, bool muted, in
     put(field(filter_env, "Attack"), "value0", real(fraction(pad.filter_attack)));
     put(field(filter_env, "Decay"), "value0", real(fraction(pad.filter_decay)));
     put(field(filter_env, "Sustain"), "value0", real(fraction(pad.filter_sustain)));
-    put(field(filter_env, "Release"), "value0", real(fraction(pad.filter_release)));
+    put(field(filter_env, "Release"), "value0", real(release_v1_step(release_seconds(pad.filter_release)) / 100.0));
 }
 
 // The pad's warp as the MPC's: Warp on, locked to the sequence's tempo (Melodee's Seq) or stretched by a percentage,
@@ -520,7 +521,7 @@ juce::var keygroup_track(const juce::var& doc, const PadPlan& plan, const PadSou
                     // in (its zones' own stages over the pad's): what read_keygroup() made of them, back.
                     const auto& amp = field(field(instrument, "synthSection"), "ampEnvelope");
                     const float attack = time_seconds(std::clamp(pad.attack + group.attack, 0, 100)) * 0.3f;
-                    const float release = time_seconds(std::clamp(pad.release + group.release, 0, 100)) * 0.5f + 0.003f;
+                    const float release = release_seconds(std::clamp(pad.release + group.release, 0, 100));
                     put(field(amp, "Attack"), "value0", real(xpm_envelope_value(attack)));
                     put(field(amp, "Release"), "value0", real(xpm_envelope_value(release)));
                     // Its own Velocity (a split's sides follow velocity each their own way).

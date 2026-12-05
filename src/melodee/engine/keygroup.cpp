@@ -8,6 +8,7 @@
 // right, an envelope's 0..1 is 1 ms to 100 s, and the sample is its SampleName
 // with ".WAV", beside the program.
 #include "melodee/engine/keygroup.h"
+#include "melodee/engine/release_curve.h"
 #include "melodee/model/chop_slices.h"
 #include <algorithm>
 #include <cctype>
@@ -357,7 +358,7 @@ void keygroup_pad(const KeygroupInstrument& instrument, double to_model, PadSoun
     pad.attack = percent(number_at(t, "VolumeAttack").value_or(0));
     pad.decay = percent(number_at(t, "VolumeDecay").value_or(0.05));
     pad.sustain = percent(number_at(t, "VolumeSustain").value_or(1));
-    pad.release = percent(number_at(t, "VolumeRelease").value_or(0));
+    pad.release = uint8_t(release_from_v1(percent(number_at(t, "VolumeRelease").value_or(0)))); // its step on Melodee's curve, as before 0.10.13
     pad.decay_from_start = !flag_at(t, "VolumeDecayType").value_or(true);
     pad.velocity_sense = percent(number_at(t, "VelocitySensitivity").value_or(1));
     pad.cutoff = percent(number_at(t, "Cutoff").value_or(1));
@@ -372,7 +373,7 @@ void keygroup_pad(const KeygroupInstrument& instrument, double to_model, PadSoun
         pad.filter_attack = percent(number_at(t, "FilterAttack").value_or(0));
         pad.filter_decay = percent(number_at(t, "FilterDecay").value_or(0));
         pad.filter_sustain = percent(number_at(t, "FilterSustain").value_or(0));
-        pad.filter_release = percent(number_at(t, "FilterRelease").value_or(0));
+        pad.filter_release = uint8_t(release_from_v1(percent(number_at(t, "FilterRelease").value_or(0))));
     }
     if (layers.size() != 1) return;
     // One layer: the pad plays its file, from where the layer says.

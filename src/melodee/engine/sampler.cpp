@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Kerem Kilic (Ellic Studio)
 #include "melodee/engine/sampler.h"
 #include "melodee/engine/engine_info.h"
+#include "melodee/engine/release_curve.h"
 #include <algorithm>
 #include <climits>
 #include <cmath>
@@ -209,7 +210,7 @@ void SamplerEngine::aim(Voice& v, const PadSound& sound, const SampleZone* zone,
     const bool from_end = !v.gate && !sound.decay_from_start;
     const bool hold = decay >= 100 || from_end;
     v.shape = {dsp::Envelope::coefficient(time_seconds(attack) * 0.3f), dsp::Envelope::coefficient(hold ? 1000.0f : decay_s),
-               dsp::Envelope::coefficient(time_seconds(release) * 0.5f + 0.003f), hold ? 1.0f : sustain / 100.0f};
+               dsp::Envelope::coefficient(release_seconds(release)), hold ? 1.0f : sustain / 100.0f};
     v.aim.tail = from_end && decay < 100 && !v.loop ? decay_s * dsp::sample_rate() : 0.0f;
     // The pad's filter, or 16 Levels' cutoff (Classic when the pad has none).
     PadFilter filter = sound.filter;
@@ -235,7 +236,7 @@ void SamplerEngine::aim(Voice& v, const PadSound& sound, const SampleZone* zone,
     const float f_decay = time_seconds(sound.filter_decay);
     const bool f_hold = from_end;
     v.filter_shape = {dsp::Envelope::coefficient(time_seconds(sound.filter_attack) * 0.3f), dsp::Envelope::coefficient(f_hold ? 1000.0f : f_decay),
-                      dsp::Envelope::coefficient(time_seconds(sound.filter_release) * 0.5f + 0.003f), f_hold ? 1.0f : sound.filter_sustain / 100.0f};
+                      dsp::Envelope::coefficient(release_seconds(sound.filter_release)), f_hold ? 1.0f : sound.filter_sustain / 100.0f};
     if (f_hold && !v.loop && sound.filter_decay < 100) v.aim.filter_tail = f_decay * dsp::sample_rate(); // 100 holds, as the amp's decay
 }
 

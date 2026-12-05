@@ -9,6 +9,7 @@
 #include "melodee/model/sequence_columns.h"
 #include "melodee/engine/engine_info.h"
 #include "melodee/engine/midi_engine.h"
+#include "melodee/engine/release_curve.h"
 #include "melodee/engine/sampler.h"
 #include <algorithm>
 #include <bitset>
@@ -142,8 +143,10 @@ void write_pad(Writer& w, unsigned n, const PadSound& pad) {
     w.u8(pad.attack); w.u8(pad.decay); w.u8(pad.sustain); w.u8(pad.release); w.u16(pad.own_tempo);
 }
 // Into `pads` (`count` of them; a project's kit or a bank file), `samples` the slots its sample may name.
-void read_pad(Reader& r, PadSound* pads, unsigned count, unsigned samples = sample_slots) {
-    auto& pad = pads[r.u8() % count];
+// Returns the pad's number.
+unsigned read_pad(Reader& r, PadSound* pads, unsigned count, unsigned samples = sample_slots) {
+    const unsigned n = r.u8() % count;
+    auto& pad = pads[n];
     pad.sample = uint16_t(r.u16()); pad.start = r.u32(); pad.end = r.u32();
     pad.pitch = int8_t(std::clamp(r.i16(), -24, 24)); pad.fine = int8_t(std::clamp(r.i16(), -50, 50));
     pad.level = uint8_t(std::min(127u, r.u8())); pad.pan = int8_t(std::clamp(r.i16(), -50, 50));
@@ -151,6 +154,7 @@ void read_pad(Reader& r, PadSound* pads, unsigned count, unsigned samples = samp
     pad.attack = uint8_t(r.u8()); pad.decay = uint8_t(r.u8()); pad.sustain = uint8_t(r.u8()); pad.release = uint8_t(r.u8());
     pad.own_tempo = uint16_t(r.u16());
     if (pad.sample >= samples) pad.sample = no_sample;
+    return n;
 }
 
 // A kit pad's Sample Mode values (parity phase 4), in PAD4: older builds
@@ -164,8 +168,9 @@ void write_pad4(Writer& w, unsigned n, const PadSound& pad) {
     w.u8(pad.filter_attack); w.u8(pad.filter_decay); w.u8(pad.filter_sustain); w.u8(pad.filter_release); w.u8(pad.filter_amount);
     w.u8(pad.warp); w.u8(pad.beats); w.i16(pad.gain);
 }
-void read_pad4(Reader& r, PadSound* pads, unsigned count) {
-    auto& pad = pads[r.u8() % count];
+unsigned read_pad4(Reader& r, PadSound* pads, unsigned count) { // returns the pad's number
+    const unsigned n = r.u8() % count;
+    auto& pad = pads[n];
     unsigned flags = r.u8();
     pad.loop = flags & 1; pad.loop_lock = (flags >> 1) & 1; pad.mono = (flags >> 2) & 1; pad.decay_from_start = (flags >> 3) & 1;
     pad.loop_start = r.u32(); pad.link = uint8_t(r.u8() % 17); pad.offset = uint8_t(std::min(100u, r.u8()));
@@ -179,7 +184,26 @@ void read_pad4(Reader& r, PadSound* pads, unsigned count) {
     pad.warp = uint8_t(warp == warp_seq || (warp >= warp_min && warp <= warp_max) ? warp : warp_off);
     pad.beats = uint8_t(std::min(max_pad_beats, r.u8()));
     pad.gain = int16_t(std::clamp(r.i16(), -2000, 6000));
+    return n;
 }
+// Found OS 0.10.13: a file from before RELS holds its RELEASE steps on Melodee's curve (engine/release_curve.h). Each
+// pad it gave values, and each move recorded on a RELEASE, takes the step that plays the same seconds now.
+void pads_from_v1(PadSound* pads, unsigned count, const std::bitset<sampler_pads>& amp, const std::bitset<sampler_pads>& filter) {
+    for (unsigned n = 0; n < count && n < sampler_pads; ++n) {
+        if (amp.test(n)) pads[n].release = uint8_t(release_from_v1(pads[n].release));
+        if (filter.test(n)) pads[n].filter_release = uint8_t(release_from_v1(pads[n].filter_release));
+    }
+}
+void releases_from_v1(Project& project, PatternBank& patterns, const std::array<std::bitset<sampler_pads>, track_count>& amp,
+                      const std::array<std::bitset<sampler_pads>, track_count>& filter) {
+    for (unsigned t = 0; t < track_count; ++t) pads_from_v1(project.tracks[t].pads.data(), sampler_pads, amp[t], filter[t]);
+    const unsigned amp_param = motion_pad_param(PadParam::Release), filter_param = motion_pad_param(PadParam::FilterRelease);
+    for (auto& track : patterns.at)
+        for (auto& pattern : track)
+            for (auto& m : pattern.motion)
+                if (m.param == amp_param || m.param == filter_param) m.value = int16_t(release_from_v1(m.value));
+}
+
 // A kit pad's layers (roadmap P3), in LAYR: how a hit picks, layer 1's
 // velocities, then layers 2-4 as they are set. Older builds skip the section
 // and play layer 1 alone; older files have no layers.
@@ -249,6 +273,9 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
     w.u8(params_version);
     w.end(at);
     at = w.begin("KGVR"); // saved with keygroup tracks: an instrument on a kit pad is one on purpose (no migration)
+    w.u8(1);
+    w.end(at);
+    at = w.begin("RELS"); // Found OS 0.10.13: RELEASE steps on its curve (engine/release_curve.h); without it, Melodee's
     w.u8(1);
     w.end(at);
     for (unsigned t = 0; t < track_count; ++t) {
@@ -976,6 +1003,8 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
     PrintTable prints;
     unsigned file_version = 0;
     bool keygroups_known = false; // KGVR: saved since keygroup tracks
+    bool releases_known = false;  // RELS: saved since Found OS 0.10.13's RELEASE curve
+    std::array<std::bitset<sampler_pads>, track_count> amp_read, filter_read; // the pads TRAK / KITX and PAD4 gave values
     bool links_known = false;     // SEQL: saved since sequence links
     bool mutes_known = false;     // SEQL version 2: saved since scenes keep mutes
     bool home_known = false;      // HOME: saved since Found OS 0.10, its sequences owning their notes
@@ -1026,7 +1055,7 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             tr.bank = uint8_t(r.u8() % sampler_banks); tr.last_pad = uint8_t(r.u8() % sampler_pads);
             tr.levels = r.u8() != 0; tr.levels_pad = uint8_t(r.u8() % sampler_pads); tr.levels_kind = uint8_t(r.u8() % 6); // LevelsKind: Velocity, Scale, Tune, Filter, Loop, Zones
             unsigned used = r.u8();
-            for (unsigned k = 0; k < used && r.ok; ++k) read_pad(r, tr.pads.data(), sampler_pads);
+            for (unsigned k = 0; k < used && r.ok; ++k) amp_read[t].set(read_pad(r, tr.pads.data(), sampler_pads));
         } else if (name == "HOME") { // Found OS 0.10: the home tempo, key and scale; without it an older file, converted below
             const unsigned home = r.u8();
             if (home < 1) continue;
@@ -1037,17 +1066,19 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             file_version = r.u8();
         } else if (name == "KGVR") {
             keygroups_known = r.u8() >= 1;
+        } else if (name == "RELS") {
+            releases_known = r.u8() >= 1;
         } else if (name == "KITX") {
             unsigned t = r.u8();
             if (t >= track_count) continue;
             unsigned used = r.u8();
-            for (unsigned k = 0; k < used && r.ok; ++k) read_pad(r, project->tracks[t].pads.data(), sampler_pads);
+            for (unsigned k = 0; k < used && r.ok; ++k) amp_read[t].set(read_pad(r, project->tracks[t].pads.data(), sampler_pads));
         } else if (name == "PAD4") {
             unsigned t = r.u8();
             if (t >= track_count) continue;
             pad4[t] = true;
             unsigned used = r.u8();
-            for (unsigned k = 0; k < used && r.ok; ++k) read_pad4(r, project->tracks[t].pads.data(), sampler_pads);
+            for (unsigned k = 0; k < used && r.ok; ++k) filter_read[t].set(read_pad4(r, project->tracks[t].pads.data(), sampler_pads));
         } else if (name == "CHOP") { // before chops were kept in the WAV files: written into them at the next save
             unsigned n = r.u8();
             SampleChop c;
@@ -1871,6 +1902,7 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
         m.tick = sixteenth * sixteenth_ticks; m.param = e.param; m.pad = e.pad; m.value = e.value;
         pattern.write_motion(m);
     }
+    if (!releases_known) releases_from_v1(*project, *patterns, amp_read, filter_read); // from before 0.10.13's RELEASE curve
     for (unsigned t = 0; t < track_count; ++t) // kept punches from before they ended with their pattern, as they were heard
         for (unsigned p = 0; p < pattern_count; ++p) if (played_on[t].test(p)) split_punches(patterns->at[t][p]);
     // From before keygroup tracks: each kit's instrument pad its own keygroup track (model/keygroup_track.h).
@@ -1957,6 +1989,9 @@ std::vector<uint8_t> save_bank(const BankFile& bank) {
     w.u8(bank.used());
     for (unsigned k = 0; k < bank_pads; ++k) if (bank.pads[k].used()) write_pad(w, k, bank.pads[k]);
     w.end(at);
+    at = w.begin("BRLS"); // Found OS 0.10.13: RELEASE steps on its curve, as RELS in a project
+    w.u8(1);
+    w.end(at);
     at = w.begin("BPD4");
     w.u8(bank.used());
     for (unsigned k = 0; k < bank_pads; ++k) if (bank.pads[k].used()) write_pad4(w, k, bank.pads[k]);
@@ -2029,6 +2064,8 @@ std::vector<uint8_t> save_bank(const BankFile& bank) {
 bool load_bank(const std::vector<uint8_t>& data, BankFile& out) {
     if (data.size() < 8 || std::memcmp(data.data(), bank_magic, 8)) return false;
     BankFile bank;
+    bool releases_known = false;
+    std::bitset<sampler_pads> amp_read, filter_read;
     Reader file(data.data() + 8, data.size() - 8);
     while (!file.done() && file.ok) {
         char tag[5];
@@ -2045,10 +2082,12 @@ bool load_bank(const std::vector<uint8_t>& data, BankFile& out) {
             }
         } else if (name == "BPAD") {
             unsigned used = r.u8();
-            for (unsigned k = 0; k < used && r.ok; ++k) read_pad(r, bank.pads.data(), bank_pads, bank_pads);
+            for (unsigned k = 0; k < used && r.ok; ++k) amp_read.set(read_pad(r, bank.pads.data(), bank_pads, bank_pads));
+        } else if (name == "BRLS") {
+            releases_known = r.u8() >= 1;
         } else if (name == "BPD4") {
             unsigned used = r.u8();
-            for (unsigned k = 0; k < used && r.ok; ++k) read_pad4(r, bank.pads.data(), bank_pads);
+            for (unsigned k = 0; k < used && r.ok; ++k) filter_read.set(read_pad4(r, bank.pads.data(), bank_pads));
         } else if (name == "BLSM") {
             unsigned files = r.u8();
             for (unsigned k = 0; k < files && r.ok; ++k) {
@@ -2097,6 +2136,7 @@ bool load_bank(const std::vector<uint8_t>& data, BankFile& out) {
         }
         if (!r.ok) return false;
     }
+    if (!releases_known) pads_from_v1(bank.pads.data(), bank_pads, amp_read, filter_read); // from before 0.10.13's RELEASE curve
     for (auto& pad : bank.pads) { // a pad whose file is not listed plays nothing; nor does such a layer
         if (pad.used() && !bank.samples[pad.sample % bank.samples.size()].used()) pad = PadSound {};
         for (auto& l : pad.layers) if (l.used() && !bank.samples[l.sample % bank.samples.size()].used()) l = PadLayer {};
