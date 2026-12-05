@@ -264,6 +264,8 @@ public:
 
     // Feedback, any thread.
     bool playing() const { return is_playing.load(std::memory_order_relaxed); }
+    // Found OS 0.10.16: STOP pressed twice, done (Command::Type::SoundOff, sound_off()); for status and the tests.
+    uint32_t sound_offs_done() const { return sound_offs.load(std::memory_order_relaxed); }
     // A track's sampler as the host set it up (Found OS: a keygroup track's is always Poly), for the tests.
     const SamplerEngine& track_sampler(unsigned t) const { return slots[t % track_count].sampler; }
     uint32_t ticks() const { return tick_count.load(std::memory_order_relaxed); } // clock ticks since Play, 96 a quarter
@@ -856,6 +858,12 @@ private:
     bool is_parked = false;
     uint64_t parked_frames = 0;
     Ease park_gain {1, 1, 0};
+    // Found OS 0.10.16, STOP pressed twice (Command::Type::SoundOff): the output faded to silence over 10 ms, then
+    // every sound cut (sound_off(), audio thread, at the end of the block the fade went silent in), then faded back.
+    bool sound_off_wanted = false;
+    Ease sound_off_gain {1, 1, 0};
+    void sound_off();
+    std::atomic<uint32_t> sound_offs {0};
     std::atomic<uint32_t> parked_serial {0}, resume_serial {0};
     std::atomic<unsigned> parks_done {0};
     std::atomic<uint64_t> blocks_seen {0};

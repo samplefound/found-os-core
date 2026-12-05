@@ -555,6 +555,10 @@ void EngineHost::apply(const Command& c) {
         if (slot.engine && (c.index <= 127 || slot.kind == EngineKind::Sampler)) engine_note_off(slot, c.index);
         if (c.pattern != 1 && !hand_early) midi_note_off(c.track % track_count, c.index & 0xff, frame_now + block_at);
         break;
+    case Type::SoundOff: // Found OS 0.10.16: faded out first; sound_off() at the end of the block it goes silent in
+        midi_all_off(255, frame_now); // the notes MIDI tracks still owe an off
+        sound_off_wanted = true;
+        break;
     case Type::AllNotesOff:
         midi_all_off(c.track, frame_now);
         for (unsigned t = 0; t < track_count; ++t)
@@ -4132,13 +4136,16 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
     render_out.process(master_l, master_r, frames);
     volume_now.aim(volume, frames, snap_mix); // main volume eased too: the knob's steps are up to dB apart
     park_gain.aim(park_wanted ? 0.0f : 1.0f, frames); // a Park fades out (and the next project in), never a jump
-    bool park_fading = !(park_gain.flat() && park_gain.to == 1.0f);
+    sound_off_gain.aim(sound_off_wanted ? 0.0f : 1.0f, frames); // Found OS 0.10.16: STOP pressed twice, the same way
+    const bool off_fading = !(sound_off_gain.flat() && sound_off_gain.to == 1.0f);
+    bool park_fading = !(park_gain.flat() && park_gain.to == 1.0f) || off_fading;
+    auto fade_at = [&](unsigned f) { return park_gain.at(f) * (off_fading ? sound_off_gain.at(f) : 1.0f); };
     if (park_fading && stems)
         for (unsigned t = 0; t < track_count; ++t)
-            for (unsigned f = 0; f < frames; ++f) stems[size_t(t) * block + f] *= park_gain.at(f);
+            for (unsigned f = 0; f < frames; ++f) stems[size_t(t) * block + f] *= fade_at(f);
     if (park_fading && live_stems)
         for (unsigned n = 0; n < 2 * StemRing::stem_count; ++n)
-            for (unsigned f = 0; f < frames; ++f) live_stems[size_t(n) * block + f] *= park_gain.at(f);
+            for (unsigned f = 0; f < frames; ++f) live_stems[size_t(n) * block + f] *= fade_at(f);
     float peak = 0, out_l = meter_from(out_levels[0]), out_r = meter_from(out_levels[1]);
     for (unsigned f = 0; f < frames; ++f) {
         if (click_wait) --click_wait;
@@ -4150,7 +4157,7 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         }
         out_l = std::max(std::fabs(master_l[f]), out_l * meter_fall); // the mix, for the meters
         out_r = std::max(std::fabs(master_r[f]), out_r * meter_fall);
-        float park = park_fading ? park_gain.at(f) : 1.0f, v = volume_now.at(f) * park;
+        float park = park_fading ? fade_at(f) : 1.0f, v = volume_now.at(f) * park;
         float left = dsp::device_sample(master_l[f] * v), right = dsp::device_sample(master_r[f] * v);
         peak = std::max(peak, std::max(std::fabs(left), std::fabs(right)));
         out[2 * f] = int32_t(left * 2147483647.0f);
@@ -4212,8 +4219,46 @@ void EngineHost::render(int32_t* out, unsigned frames, float volume, const int32
         audio_under.store(audio_u, std::memory_order_relaxed);
         audio_waited.store(audio_w, std::memory_order_relaxed);
     }
+    // Found OS 0.10.16: STOP pressed twice, once its fade is silent: every sound cut, then the output fades back.
+    if (sound_off_wanted && sound_off_gain.silent()) { sound_off(); sound_off_wanted = false; }
     // Last of all: a Park whose fade has gone silent hands the state to the loader, nothing touched after it.
     if (park_wanted && park_gain.silent()) go_parked();
+}
+
+// Found OS 0.10.16, STOP pressed twice (Worn PK, 2026-12-05: "double pressing stop to kill all sound", as on the
+// Live 3), once the output has faded to silence: every track's voices and auditions (Engine::silence(); a plug-in
+// instrument's runner with it), what an arp or Note Repeat holds, every effect's tails on the tracks, buses and master
+// (Effect::clear()), every plug-in reset as the runaway guard resets one (its runner, an instrument's or a chain's),
+// each sampler pad's chain, Knob FX, the song's, live and kept Pad FX punch-ins and Flex Beat (Punch::clear()), and the
+// Looper's loops stopped where they are and kept, as each loop's own stop does (Looper::halt()). MIDI out's All Sound
+// Off is the shell's (Context::sound_off()). Audio thread.
+void EngineHost::sound_off() {
+    for (unsigned t = 0; t < track_count; ++t) {
+        auto& slot = slots[t];
+        if (slot.engine) slot.engine->silence();
+        for (auto& off : slot.offs) off.key = -1;
+        slot.held = {};
+        for (auto& h : slot.hits) if (h.key >= 0 && h.live) { h.key = -1; --slot.hits_waiting; }
+        slot.live_held.reset();
+        slot.arp.clear(); slot.arp.sounding = -1; slot.arp_late.key = -1; slot.arp_played = slot.arp_from = -1;
+        slot.repeat.clear(); slot.repeat_late = -1;
+    }
+    for (auto& chain : fx)
+        for (auto& effect : chain) if (effect.kind() != EffectKind::None) effect.clear();
+    for (auto* runner : runners) if (runner) runner->reset();
+    if (pad_fx)
+        for (unsigned t = 0; t < track_count; ++t) {
+            if (pad_fx_kinds[t].none()) continue;
+            for (unsigned pad = 0; pad < sampler_pads; ++pad)
+                for (unsigned k = 0; k < pad_slots; ++k)
+                    if (pad_fx_kinds[t][pad * pad_slots + k]) (*pad_fx)[t][pad][k].clear();
+        }
+    knob.clear(); knob_in.clear();
+    punch.clear(); flex.clear();
+    for (auto& l : live) l.punch.clear();
+    for (auto& k : kept) k.punch.clear();
+    for (unsigned n = 0; n < loop_tracks; ++n) loops.ask(looper::Do::Halt, n, 0);
+    sound_offs.fetch_add(1, std::memory_order_relaxed);
 }
 
 void EngineHost::go_parked() {

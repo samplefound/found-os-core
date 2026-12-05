@@ -197,7 +197,11 @@ struct Command {
         LiveTake,
         // Found OS 0.9.2, Pad FX: index = a PunchKind of the 24 (model/pad_fx.h), pattern = its knob 0..2, value: the
         // setting it plays with from now (the project's), and at once on every live slot playing it.
-        PunchSetting
+        PunchSetting,
+        // Found OS 0.10.16, STOP pressed twice (Worn PK, 2026-12-05: "double pressing stop to kill all sound", as
+        // on the Live 3): everything heard fades out over 10 ms (Ease::seconds), then every voice, effect tail, plug-in
+        // and Looper loop is silenced (EngineHost::sound_off()). No fields.
+        SoundOff
     };
     enum SubPart : uint16_t { SubLevel, SubPan, SubMute, SubSolo, SubSend0 }; // SubMix's index; SubSend0 + bus
     Command() = default;

@@ -10752,6 +10752,69 @@ void release_curve() {
     CHECK(load_bank(bytes, read) && read.pads[0].release == 71 && read.pads[0].filter_release == release_from_v1(50));
 }
 
+// Found OS 0.10.16, STOP pressed twice (Worn PK, 2026-12-05: "double pressing stop to kill all sound", as on the
+// Live 3; Command::Type::SoundOff, EngineHost::sound_off()). A plug-in note with a three-second release through an echo,
+// and a room on the master: All Notes Off (one STOP while stopped, and SHIFT + STOP) lets all of it ring
+// on. Sound Off fades it over 10 ms, with no step bigger than the sound's own (no click), then nothing at all is heard,
+// the plug-in's voices, the echo's repeats and the room's tail gone; a note played after it sounds again.
+EffectSlot initial_slot(EffectKind kind) {
+    EffectSlot slot {uint8_t(kind)};
+    const auto& info = effect_info(kind);
+    for (unsigned n = 0; n < effect_params; ++n) if (info.params[n].label) slot.params[n] = info.params[n].initial;
+    return slot;
+}
+void stop_twice() {
+    auto project = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    synth(project->tracks[0], 0);
+    project->tracks[0].fx.slots[0] = initial_slot(EffectKind::Echo);
+    project->master.slots[0] = initial_slot(EffectKind::Room);
+    auto host = std::make_unique<EngineHost>();
+    host->load(*project, *bank);
+    host->set_audio_format(44100, 384);
+    Tones tones;
+    tones.at[0].release = 3.0f; // rings for seconds after its note ends
+    tones.offer(*host, *project);
+    std::vector<int32_t> block(256);
+    std::vector<float> heard;
+    auto render = [&](unsigned blocks) {
+        for (unsigned b = 0; b < blocks; ++b) {
+            host->render(block.data(), 128, 1);
+            for (unsigned f = 0; f < 128; ++f) heard.push_back(block[2 * f] / 2147483648.0f);
+        }
+    };
+    auto peak = [&](size_t from, size_t to) {
+        float p = 0;
+        for (size_t n = from; n < std::min(to, heard.size()); ++n) p = std::max(p, std::fabs(heard[n]));
+        return p;
+    };
+    auto largest_step = [&](size_t from, size_t to) {
+        float p = 0;
+        for (size_t n = std::max<size_t>(from, 1); n < std::min(to, heard.size()); ++n) p = std::max(p, std::fabs(heard[n] - heard[n - 1]));
+        return p;
+    };
+    render(2);
+    host->send({Command::Type::NoteOn, 0, 0, 60, 100});
+    render(100);
+    CHECK(peak(heard.size() - 4410, heard.size()) > 0.05f);
+    host->send({Command::Type::NoteOff, 0, 0, 60, 0});
+    host->send({Command::Type::AllNotesOff, 255});
+    render(100); // 0.29 s on
+    const size_t off = heard.size();
+    CHECK(peak(off - 4410, off) > 0.02f); // All Notes Off: the release, the echo and the room ring on
+    CHECK(host->sound_offs_done() == 0);
+    host->send({Command::Type::SoundOff, 255});
+    render(400); // 1.16 s
+    const size_t quiet = off + 441 + 2 * 128; // the 10 ms fade and a block either side
+    CHECK(peak(off, off + 88) > 0.5f * peak(off - 88, off)); // faded, not cut: the first 2 ms still sound
+    CHECK(largest_step(off, quiet) <= largest_step(off - 2205, off) * 1.05f + 0.002f); // no click
+    CHECK(peak(quiet, heard.size()) < 1e-7f); // then nothing: voices, repeats and the room's tail all gone
+    CHECK(host->sound_offs_done() == 1);
+    host->send({Command::Type::NoteOn, 0, 0, 64, 100}); // and it plays again
+    render(40);
+    CHECK(peak(heard.size() - 2205, heard.size()) > 0.05f);
+}
+
 int main() {
     release_curve(); // Found OS 0.10.13
     generate_layout_model(); // Found OS 0.9: the Generate layout, its files and the live source's hook
@@ -10846,6 +10909,7 @@ int main() {
     recording();
     preview_progressive();
     effects();
+    stop_twice();
     arrange();
     audio_takes();
     motion();
