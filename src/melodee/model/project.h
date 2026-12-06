@@ -171,6 +171,14 @@ struct SongPunch {
     uint16_t bar = 0;
     uint8_t step = 0, length = 1, kind = 0, target = 255, depth = 100;
 };
+// Found OS 0.10.10 (Stage 3a; Worn PK, 2026-11-29: "the repeat matches the old MPC workflow"): a block of the song, one
+// sequence and how many times it plays (model/song_blocks.h). No padding in it: a song is compared byte for byte.
+struct SongBlock {
+    uint8_t sequence = 0;
+    uint8_t spare = 0;
+    uint16_t repeats = 1;
+};
+static_assert(sizeof(SongBlock) == 4, "a block holds no padding");
 struct Song {
     TempoLane tempo; // roadmap P5: tempo changes over the song, stepped or ramped (TMPL)
     std::array<Clip, song_clips> clips {};
@@ -180,6 +188,13 @@ struct Song {
     uint16_t loop_start = 0, loop_end = 0; // bars; no loop when equal
     std::array<SongPunch, song_punches> punches {};
     uint16_t punch_count = 0;
+    // Found OS 0.10.10: the song as blocks, end to end from bar 1. With `blocks_on` the clips, markers, tempo lane and
+    // loop above are laid out from them (model/song_blocks.h lay_out_blocks()) and never edited apart; off only for a
+    // song not read as blocks yet (an older file before the shell opens it) or one a project too big to convert keeps.
+    std::array<SongBlock, song_blocks> blocks {};
+    uint16_t block_count = 0;
+    int16_t loop_block = -1; // LOOP: the block whose bars loop, -1 none
+    bool blocks_on = false;
     bool add_punch(const SongPunch& p) { if (punch_count == punches.size()) return false; punches[punch_count++] = p; return true; }
     int clip_at(unsigned track, unsigned bar) const {
         for (unsigned n = 0; n < count; ++n)

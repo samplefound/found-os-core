@@ -6,10 +6,10 @@
 #include <cstdint>
 
 // Chop's slices as plain data (parity phase 5; shell/chop.h cuts them), and a
-// sample's chop: its slices, as the MPC keeps them in the sample's WAV file
-// (shell/mpc_wav_slices.h), read when the sample loads and written back when
-// Chop changes them; the region they span, and the type and amount they were
-// cut with while the project is open.
+// sample's chop: its slices, the region they span, and the type and amount they
+// were cut with. Found OS 0.10.10: kept in the project (SampleChop::own), never
+// written into the sample's WAV file; the MPC 3 export writes them into its copies
+// (shell/mpc_wav_slices.h), as the MPC keeps them.
 namespace melodee {
 
 enum class ChopMode : uint8_t { Threshold, Regions, Beats, Manual, Auto, Count };
@@ -90,8 +90,8 @@ struct Slices {
 };
 
 // Cuts made or moved by hand on Chop, as Simpler keeps its manual slices: a new chop by type or amount keeps them,
-// and leaves out the automatic cuts that were moved away or taken out by hand. Kept with the chop while the project
-// is open, not in the WAV file (the MPC has no such mark).
+// and leaves out the automatic cuts that were moved away or taken out by hand. Kept with the chop (Found OS 0.10.10:
+// in the project's file too), never in a WAV file (the MPC has no such mark).
 constexpr uint32_t hand_reach = 441; // 10 ms: an automatic cut this near a dropped one is that one (Zero Snap moves cuts a little)
 struct HandCuts {
     std::array<uint32_t, max_slices> pins {}; // cuts made or moved by hand
@@ -149,8 +149,11 @@ struct SampleChop {
     ChopMode mode = ChopMode::Threshold;
     int16_t amount = 0;
     Slices slices {};
-    HandCuts hand {}; // the cuts made by hand, while the project is open
-    bool unwritten = false; // changed here (or read from an older project file) and not yet in its WAV file
+    HandCuts hand {}; // the cuts made by hand
+    // Found OS 0.10.10 (Worn PK, 2026-12-01: "Sample chops should only exist within the project and not affect the main
+    // sample"): the project's own, kept in its file (CHP2), never written into the sample's WAV file. A sample the project
+    // has none of yet takes the WAV's slices once (its chop from before), and they are the project's from then on.
+    bool own = false;
     bool used() const { return slices.count > 0; }
 };
 

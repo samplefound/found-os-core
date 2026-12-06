@@ -120,6 +120,7 @@ bool rotate_pattern(Pattern& p, uint32_t by) {
 
 std::string SequenceOpen::notice() const {
     if (refused) return "Not converted: opened as it was"; // the screen's notice holds 31 characters
+    if (song_cleared) return "Song cleared: original kept"; // Found OS 0.10.10: what goes from view first
     if (!converted || columns) return {};
     if (song_inexact) return "Converted: " + std::to_string(song_inexact) + " song clips differ"; // the warning first
     std::string text = "Converted to sequences";

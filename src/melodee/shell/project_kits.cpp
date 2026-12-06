@@ -18,6 +18,7 @@ void starting_project(Project& project, PatternBank& patterns) {
     // home tempo, model/sequence_columns.h).
     project.home_tempo = project.tempo; project.home_root = project.root; project.home_scale = project.scale;
     make_blank(project, patterns, 0);
+    project.song.blocks_on = true; // Found OS 0.10.10: its song is blocks (model/song_blocks.h), none yet
 }
 
 int kit_track(const Project& from) {

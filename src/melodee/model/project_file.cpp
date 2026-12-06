@@ -7,6 +7,7 @@
 #include "melodee/model/scene_links.h"
 #include "melodee/model/scales.h"
 #include "melodee/model/sequence_columns.h"
+#include "melodee/model/song_blocks.h"
 #include "melodee/engine/engine_info.h"
 #include "melodee/engine/midi_engine.h"
 #include "melodee/engine/release_curve.h"
@@ -456,8 +457,12 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
     w.u8(pattern_count);
     for (auto v : project.pattern_tempo) w.u16(v);
     w.end(at);
+    // Found OS 0.10.10: a song of blocks writes the lanes laid out from them now (model/song_blocks.h), which is what a
+    // build reading the lanes alone (0.10.9 and before) plays.
+    Song laid = project.song;
+    if (laid.blocks_on) lay_out_blocks(laid, FactsCache(project, patterns), true);
     at = w.begin("SONG");
-    const auto& song = project.song;
+    const auto& song = laid;
     w.u16(song.count);
     for (unsigned n = 0; n < song.count; ++n) {
         const auto& c = song.clips[n];
@@ -467,6 +472,14 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
     for (unsigned n = 0; n < song.marker_count; ++n) { w.u16(song.markers[n].bar); w.text(song.markers[n].name); }
     w.u16(song.loop_start); w.u16(song.loop_end);
     w.end(at);
+    if (project.owned && song.blocks_on) { // Found OS 0.10.10: the song's blocks, the lanes above laid out from them; older builds skip it
+        at = w.begin("SBLK");
+        w.u8(1); // the section's version
+        w.u16(song.block_count);
+        for (unsigned n = 0; n < song.block_count; ++n) { w.u8(song.blocks[n].sequence); w.u16(song.blocks[n].repeats); }
+        w.i16(song.loop_block);
+        w.end(at);
+    }
     for (unsigned b = 0; b < bus_count; ++b) {
         at = w.begin("BUSS");
         w.u8(b); w.u8(project.buses[b].level); write_chain(w, project.buses[b].fx);
@@ -829,8 +842,8 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         for (unsigned n = 0; n < tr.chain_count; ++n) w.u8(tr.chain[n]);
         w.end(at);
     }
-    if (!project.song.tempo.empty()) { // the song's tempo lane (roadmap P5): bar, tempo, ramp
-        const auto& lane = project.song.tempo;
+    if (!laid.tempo.empty()) { // the song's tempo lane (roadmap P5): bar, tempo, ramp
+        const auto& lane = laid.tempo;
         at = w.begin("TMPL");
         w.u8(lane.count);
         for (unsigned n = 0; n < lane.count; ++n) { w.u16(lane.points[n].bar); w.u16(lane.points[n].tempo); w.u8(lane.points[n].ramp); }
@@ -960,7 +973,7 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         for (auto bits : tr.pad_mutes) { w.u32(uint32_t(bits)); w.u32(uint32_t(bits >> 32)); }
         w.end(at);
     }
-    // A sample's chop is kept in its WAV file (shell/mpc_wav_slices.h), not here; older files' CHOP is read.
+    // A sample's chop: Found OS 0.10.10 keeps it here (CHP2, after the samples), never in its WAV file; older files' CHOP is read.
     // SMPL names its slot in a byte and holds the first legacy_sample_slots, as it always has; the slots past them
     // go in SMPX, the slot in two. A build that holds 64 samples a project skips SMPX and loads the pads that name
     // those slots empty (its read_pad() takes a slot past its own as none).
@@ -971,6 +984,28 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         else { at = w.begin("SMPX"); w.u16(n); }
         w.text(s.path); w.text(s.name);
         w.u8(uint8_t(s.root)); // its note, after what older builds read
+        w.end(at);
+    }
+    // Found OS 0.10.10 (Worn PK, 2026-12-01: "Sample chops should only exist within the project and not affect the main
+    // sample"): each used sample's chop the project keeps (SampleChop::own, an empty one too, so its WAV's slices are
+    // never read again), a section each: the slot in two bytes, the region, type and amount, the slices' starts and
+    // ends, and the cuts made by hand. Older builds skip it and read the WAV's slices.
+    for (unsigned n = 0; n < sample_slots; ++n) {
+        if (!project.samples[n].used()) continue;
+        const auto& c = project.chops[n];
+        if (!c.own) continue;
+        at = w.begin("CHP2");
+        w.u8(1); // the section's version
+        w.u16(n); w.u32(c.from); w.u32(c.to); w.u8(unsigned(c.mode)); w.i16(c.amount);
+        const unsigned count = std::min<unsigned>(c.slices.count, max_slices);
+        w.u8(count);
+        for (unsigned k = 0; k < count; ++k) { w.u32(c.slices.start[k]); w.u32(c.slices.stop[k]); }
+        const unsigned pins = std::min<unsigned>(c.hand.pin_count, unsigned(c.hand.pins.size()));
+        const unsigned drops = std::min<unsigned>(c.hand.drop_count, unsigned(c.hand.drops.size()));
+        w.u8(pins);
+        for (unsigned k = 0; k < pins; ++k) w.u32(c.hand.pins[k]);
+        w.u8(drops);
+        for (unsigned k = 0; k < drops; ++k) w.u32(c.hand.drops[k]);
         w.end(at);
     }
     if (prints)
@@ -1079,7 +1114,7 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             pad4[t] = true;
             unsigned used = r.u8();
             for (unsigned k = 0; k < used && r.ok; ++k) filter_read[t].set(read_pad4(r, project->tracks[t].pads.data(), sampler_pads));
-        } else if (name == "CHOP") { // before chops were kept in the WAV files: written into them at the next save
+        } else if (name == "CHOP") { // before chops were kept in the WAV files: Found OS 0.10.10 keeps it as the project's own
             unsigned n = r.u8();
             SampleChop c;
             c.from = r.u32(); c.to = r.u32();
@@ -1097,8 +1132,29 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
                 sorted = sorted && (!k || c.slices.start[k] > c.slices.start[k - 1]);
             }
             if (count) c.slices.stop[count - 1] = last;
-            c.unwritten = true;
+            c.own = true;
             if (r.ok && sorted && n < sample_slots) project->chops.edit(n) = c; // a damaged one is cut afresh
+        } else if (name == "CHP2") { // Found OS 0.10.10: a sample's chop, the project's own (written above)
+            r.u8(); // the section's version
+            const unsigned n = r.u16();
+            SampleChop c;
+            c.own = true;
+            c.from = r.u32(); c.to = r.u32();
+            c.mode = ChopMode(std::min(r.u8(), unsigned(ChopMode::Count) - 1));
+            c.amount = int16_t(r.i16());
+            const unsigned count = r.u8();
+            if (count > max_slices) continue; // damaged: none, so its WAV's are read
+            c.slices.count = count;
+            bool sorted = true;
+            for (unsigned k = 0; k < count && r.ok; ++k) {
+                c.slices.start[k] = r.u32(); c.slices.stop[k] = r.u32();
+                sorted = sorted && (!k || c.slices.start[k] > c.slices.start[k - 1]);
+            }
+            const unsigned pins = r.u8();
+            for (unsigned k = 0; k < pins && r.ok; ++k) { const uint32_t at_frame = r.u32(); if (k < c.hand.pins.size()) c.hand.pins[c.hand.pin_count++] = at_frame; }
+            const unsigned drops = r.u8();
+            for (unsigned k = 0; k < drops && r.ok; ++k) { const uint32_t at_frame = r.u32(); if (k < c.hand.drops.size()) c.hand.drops[c.hand.drop_count++] = at_frame; }
+            if (r.ok && sorted && n < sample_slots) project->chops.edit(n) = c;
         } else if (name == "MODS") { // modulators (roadmap P4); without it none
             unsigned used = r.u8();
             for (unsigned k = 0; k < used && r.ok; ++k) {
@@ -1786,6 +1842,20 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             }
         } else if (name == "TRNS") {
             for (unsigned t = 0; t < track_count && r.ok; ++t) project->tracks[t].transpose = int8_t(std::clamp(r.i16(), -12, 12));
+        } else if (name == "SBLK") { // Found OS 0.10.10: the song's blocks (model/song_blocks.h); its lanes laid out from them below
+            r.u8(); // the section's version
+            auto& song = project->song;
+            const unsigned count = r.u16();
+            song.block_count = 0;
+            for (unsigned k = 0; k < count && r.ok; ++k) {
+                SongBlock block;
+                block.sequence = uint8_t(r.u8() % pattern_count);
+                block.repeats = uint16_t(std::clamp<unsigned>(r.u16(), 1, song_bars));
+                if (r.ok && song.block_count < song.blocks.size()) song.blocks[song.block_count++] = block;
+            }
+            const int loop = r.i16();
+            song.loop_block = int16_t(r.ok && loop >= 0 && loop < int(song.block_count) ? loop : -1);
+            song.blocks_on = true;
         } else if (name == "SPCH") {
             unsigned count = r.u16();
             for (unsigned k = 0; k < count && r.ok; ++k) {
@@ -1938,6 +2008,11 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
         if (s.root != scene_home) project->root = uint8_t(s.root % 12);
         if (s.scale != scene_home) project->scale = s.scale;
     }
+    // Found OS 0.10.10: a song of blocks (SBLK) lays its lanes out from them, as the sequences are now (as far as they
+    // fit; no block is taken out). An older song (no SBLK) keeps its clips: the shell reads them as blocks as it opens
+    // the project (model/song_blocks.h open_song_blocks()).
+    if (!project->owned) project->song.blocks_on = false;
+    if (project->song.blocks_on) lay_out_blocks(*project, *patterns, true);
     if (opened) *opened = report;
     target = *project;
     target_patterns = *patterns;

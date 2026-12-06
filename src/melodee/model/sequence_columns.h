@@ -70,6 +70,10 @@ struct SequenceOpen {
     bool chains = false;     // pattern chains, dropped (each chained pattern has a sequence)
     bool follows = false;    // follow actions, dropped (cut by Worn PK, 2026-11-27)
     bool freeze_off = false; // frozen tracks unfrozen (their prints named the old patterns)
+    // Found OS 0.10.10 (model/song_blocks.h open_song_blocks()): the song read as so many blocks, or its clips not read
+    // as blocks: it opens empty, and the file as it was is kept beside it before its first save.
+    unsigned song_blocks = 0;
+    bool song_cleared = false;
     // Where each of the file's patterns went: the first sequence that holds it now, or -1.
     std::array<std::array<int16_t, pattern_count>, track_count> moved_to {};
     std::string notice() const; // one line for the screen, empty when there is nothing to say

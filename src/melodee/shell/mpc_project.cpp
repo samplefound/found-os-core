@@ -686,7 +686,10 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
     report.tracks = used;
     // Each file's chop, as the MPC keeps it in the WAV ("atem"): Chop on a pad of the whole file finds its slices.
     for (unsigned n = 0; n < sample_slots; ++n)
-        if (project.samples[n].used() && !project.samples[n].instrument()) project.chops.edit(n) = read_mpc_slices(project.samples[n].path);
+        if (project.samples[n].used() && !project.samples[n].instrument()) {
+            project.chops.edit(n) = read_mpc_slices(project.samples[n].path);
+            project.chops.edit(n).own = true; // Found OS 0.10.10: the project's own from now on, never written back into the WAV
+        }
     report.sequences = unsigned(sequences.size());
 
     // The tempo: the project's own when it is on, else each sequence's.
@@ -724,6 +727,7 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
         }
     }
 
+    project.song.blocks_on = true; // Found OS 0.10.10: blocks, laid out as clips (model/song_blocks.h)
     // The song: the first of the file's songs with steps (the MPC Sample's Song page edits one), laid out as Song's
     // clips, a marker a step, and the tempo lane for sequences of their own tempo (model/song_steps.h).
     const juce::var* song = nullptr;
@@ -750,6 +754,15 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
         const unsigned left = song_from_steps(project, patterns, steps, !master && !flag(*song, "ignoreTempo"));
         report.song_steps = unsigned(steps.size()) - left;
         report.steps_left_out += left;
+        // Found OS 0.10.10: the steps laid out are the song's blocks (model/song_blocks.h); the shell lays the lanes out
+        // from them as it opens the project, each block at its sequence's own tempo.
+        auto& blocks = project.song;
+        for (unsigned n = 0; n < report.song_steps && blocks.block_count < song_blocks; ++n) {
+            SongBlock block;
+            block.sequence = uint8_t(steps[n].sequence % pattern_count);
+            block.repeats = uint16_t(std::max<uint16_t>(steps[n].repeats, 1));
+            blocks.blocks[blocks.block_count++] = block;
+        }
     }
     return {};
 }

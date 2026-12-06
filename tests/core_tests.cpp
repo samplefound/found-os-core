@@ -6841,8 +6841,11 @@ void instrument_formats_p3() {
 }
 
 // Roadmap P3: Chop's slices kept with the project (CHOP; older files: none, a damaged one dropped).
+// Found OS 0.10.10 (Worn PK, 2026-12-01: "Sample chops should only exist within the project and not affect the main
+// sample"): this REVERSES Melodee's chop kept in the WAV file. A chop the project keeps (SampleChop::own) is saved in it
+// (CHP2) and read back whole, its hand cuts too; one it does not keep yet (its WAV's slices not read) leaves nothing.
 void chop_kept() {
-    // A sample's chop is kept in its WAV file (shell/mpc_wav_slices.h), not in the project: a save leaves it out.
+    // Not the project's yet: a save leaves it out.
     auto project = std::make_unique<Project>();
     auto bank = std::make_unique<PatternBank>();
     std::snprintf(project->samples.edit(7).path, sizeof(SampleRef::path), "break.wav");
@@ -6852,11 +6855,34 @@ void chop_kept() {
     auto file = save_project(*project, *bank);
     auto back = std::make_unique<Project>();
     auto back_bank = std::make_unique<PatternBank>();
-    CHECK(load_project(file, *back, *back_bank).empty() && !back->chops[7].used());
+    CHECK(load_project(file, *back, *back_bank).empty() && !back->chops[7].used() && !back->chops[7].own);
     std::string text(file.begin(), file.end());
     CHECK(text.find("CHOP") == std::string::npos && text.find("CHP2") == std::string::npos);
+    { // The project's own: saved and read back whole (region, type, amount, every slice's start and end, hand cuts).
+        auto owned = std::make_unique<Project>(*project);
+        auto& k = owned->chops.edit(7);
+        k.own = true; k.mode = ChopMode::Threshold; k.amount = -12;
+        k.slices.stop[2] = 88000; // a gap after the last slice, as an MPC's
+        k.hand.pin(20000); k.hand.drop(33000);
+        const auto bytes = save_project(*owned, *bank);
+        CHECK(std::string(bytes.begin(), bytes.end()).find("CHP2") != std::string::npos);
+        auto read = std::make_unique<Project>();
+        CHECK(load_project(bytes, *read, *back_bank).empty());
+        const auto& r = read->chops[7];
+        CHECK(r.own && r.used() && r.from == 1000 && r.to == 90000 && r.mode == ChopMode::Threshold && r.amount == -12 && r.slices.same(k.slices)
+              && r.hand.same(k.hand));
+        CHECK(save_project(*read, *back_bank) == bytes); // and saved again the same
+        // An empty one the project keeps is kept too (its WAV's slices are not read again).
+        owned->chops.edit(7) = SampleChop {};
+        owned->chops.edit(7).own = true;
+        CHECK(load_project(save_project(*owned, *bank), *read, *back_bank).empty() && read->chops[7].own && !read->chops[7].used());
+        // A sample no longer used leaves its chop out.
+        owned->samples.edit(7) = SampleRef {};
+        const auto none = save_project(*owned, *bank);
+        CHECK(std::string(none.begin(), none.end()).find("CHP2") == std::string::npos);
+    }
     // A project from before: its CHOP (the starts and where the last slice ends, every slice touching the next)
-    // read, to be written into the WAV at the next save.
+    // read as the project's own (Found OS 0.10.10; Melodee wrote it into the WAV at the next save).
     auto old_chop = [&](uint32_t second) {
         std::vector<uint8_t> section {'C', 'H', 'O', 'P', 0, 0, 0, 0, 7};
         auto u32 = [&](uint32_t v) { for (int b = 0; b < 4; ++b) section.push_back(uint8_t(v >> (8 * b))); };
@@ -6871,7 +6897,7 @@ void chop_kept() {
     };
     CHECK(load_project(old_chop(20000), *back, *back_bank).empty());
     const auto& o = back->chops[7];
-    CHECK(o.used() && o.unwritten && o.slices.count == 3 && o.slices.end(0, 100000) == 20000 && o.slices.end(1, 100000) == 51000
+    CHECK(o.used() && o.own && o.slices.count == 3 && o.slices.end(0, 100000) == 20000 && o.slices.end(1, 100000) == 51000
           && o.slices.end(2, 100000) == 90000);
     CHECK(load_project(old_chop(500), *back, *back_bank).empty() && !back->chops[7].used()); // the second start before the first
 }
