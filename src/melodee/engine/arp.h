@@ -11,11 +11,33 @@
 // Audio thread only; no allocation.
 namespace melodee {
 
-enum class ArpMode : uint8_t { Up, Down, UpDown, Random, Order, Count };
+// Found OS 0.10.18: MPC 3's 25 arp modes, by its names and in its order (read 2026-12-05 from the MPC 3 app), at
+// Worn PK's "add all 20 arp patterns". Melodee had five: Up, Down, Up-down, Random and Order (now Up Down and
+// As Played). A track's mode is not saved in a project, so the order here is free; if it ever is saved, append.
+// What each new one plays is read from its name (mockups/arp-modes, reading A for Skip), not checked on the Live 3.
+enum class ArpMode : uint8_t {
+    Up, Down, UpDown, DownUp, UpDownEnds, DownUpEnds, Random,
+    ThumbUp, ThumbDown, ThumbUpDown, ThumbDownUp, PinkyUp, PinkyDown, PinkyUpDown, PinkyDownUp,
+    SkipUp, SkipDown, SkipUpDown, SkipDownUp, Converge, Diverge, ConvergeDiverge, DivergeConverge,
+    Order, OrderReverse, Count
+};
 inline const char* arp_mode_name(ArpMode m) {
-    static const char* names[] {"Up", "Down", "Up-down", "Random", "Order"};
+    // Akai's names, but for the two Repeat Ends: "Down Up Repeat Ends" needs 102 px on the MODE card, which has 88 at
+    // its floor size (measured in the previews, 2026-12-05), so they read Up Down Rpt and Down Up Rpt (Worn PK's call,
+    // 2026-12-05: "Lets do Up Down Rpt and Down Up Rpt. We can skip including End in the names").
+    static const char* names[] {"Up", "Down", "Up Down", "Down Up", "Up Down Rpt", "Down Up Rpt", "Random",
+                                "Thumb Up", "Thumb Down", "Thumb Up Down", "Thumb Down Up",
+                                "Pinky Up", "Pinky Down", "Pinky Up Down", "Pinky Down Up",
+                                "Skip Up", "Skip Down", "Skip Up Down", "Skip Down Up",
+                                "Converge", "Diverge", "Converge Diverge", "Diverge Converge", "As Played", "As Played Reverse"};
+    static_assert(sizeof(names) / sizeof(names[0]) == size_t(ArpMode::Count), "a name for every mode");
     return names[unsigned(m) % unsigned(ArpMode::Count)];
 }
+
+} // namespace melodee
+#include "melodee/engine/arp_modes.h" // the runs of the modes other than Random and As Played: Sample Found's, AGPL-3.0
+namespace melodee {
+
 // Rates in ticks, slowest first, each straight rate followed by its triplet:
 // 1/4, 1/4T, 1/8, 1/8T, 1/16, 1/16T, 1/32, 1/32T, 1/64, 1/64T. Note Repeat's
 // B1-B3 pick 1/8, 1/16, 1/32 (B1 again 1/4, B3 again 1/64) and, with Shift,
@@ -90,14 +112,18 @@ struct Arp {
         if (!count) return -1;
         unsigned span = count * std::max(1u, octaves), at = 0;
         switch (mode) {
-        case ArpMode::Down: at = span - 1 - position % span; break;
-        case ArpMode::UpDown: { unsigned cycle = span > 1 ? 2 * span - 2 : 1, p = position % cycle; at = p < span ? p : cycle - p; break; }
         case ArpMode::Random: seed = seed * 1664525u + 1013904223u; at = (seed >> 8) % span; break;
-        default: at = position % span; break;
+        case ArpMode::Order: case ArpMode::OrderReverse: at = position % span; break;
+        default: { // a time round through the run (arp_round), worked out again each note: at most 256 steps, no allocation
+            ArpRound round; unsigned n = arp_round(mode, span, round);
+            at = n ? round[position % n] : position % span;
+            break;
+        }
         }
         ++position;
         unsigned note = at % count, octave = at / count;
-        from = mode == ArpMode::Order ? order[note] : held[note];
+        if (mode == ArpMode::OrderReverse) note = count - 1 - note;
+        from = mode == ArpMode::Order || mode == ArpMode::OrderReverse ? order[note] : held[note];
         vel = velocity[0];
         for (unsigned n = 0; n < count; ++n) if (order[n] == from) vel = velocity[n];
         return std::min((from & 0xff) + 12 * int(octave), top) | (from & ~0xff); // the octaves on the key, its semitones and cutoff kept
