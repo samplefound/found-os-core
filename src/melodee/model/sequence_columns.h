@@ -74,6 +74,10 @@ struct SequenceOpen {
     // as blocks: it opens empty, and the file as it was is kept beside it before its first save.
     unsigned song_blocks = 0;
     bool song_cleared = false;
+    // Found OS 0.10.21 (model/song_blocks.h punches_onto_blocks()): an older file's song punches (at their bars) given to
+    // the blocks they fall in, and those that fall in none, dropped (the file as it was is kept beside it before its first
+    // save, as for song_cleared).
+    unsigned song_fx = 0, song_fx_dropped = 0;
     // Where each of the file's patterns went: the first sequence that holds it now, or -1.
     std::array<std::array<int16_t, pattern_count>, track_count> moved_to {};
     std::string notice() const; // one line for the screen, empty when there is nothing to say

@@ -179,6 +179,18 @@ struct SongBlock {
     uint16_t repeats = 1;
 };
 static_assert(sizeof(SongBlock) == 4, "a block holds no padding");
+// Found OS 0.10.21 (Stage 3b; Worn PK, 2026-12-02: "any punch-in FX that is recorded should stay with the block that it
+// was recorded to"): a punch-in played while the song ran (SEQ RECORD on), kept with the block it started in (`block`,
+// its place in Song::blocks) and timed from that block's first bar (`bar` counts on through its repeats), so it moves
+// with the block. The song's punches (Song::punches, which the engine plays) are laid out from these
+// (model/song_blocks.h). No padding in it: a song is compared byte for byte.
+struct BlockPunch {
+    uint16_t block = 0;
+    uint16_t bar = 0; // from the block's first bar
+    uint8_t step = 0, length = 1, kind = 0, target = 255, depth = 100, spare = 0;
+    SongPunch at(unsigned first_bar) const { return SongPunch {uint16_t(first_bar + bar), step, length, kind, target, depth}; }
+};
+static_assert(sizeof(BlockPunch) == 10, "a block's punch holds no padding");
 struct Song {
     TempoLane tempo; // roadmap P5: tempo changes over the song, stepped or ramped (TMPL)
     std::array<Clip, song_clips> clips {};
@@ -193,9 +205,22 @@ struct Song {
     // song not read as blocks yet (an older file before the shell opens it) or one a project too big to convert keeps.
     std::array<SongBlock, song_blocks> blocks {};
     uint16_t block_count = 0;
-    int16_t loop_block = -1; // LOOP: the block whose bars loop, -1 none
+    int16_t loop_block = -1; // LOOP: the first block whose bars loop, -1 none
+    // Found OS 0.10.21 (Stage 3b; Worn PK, 2026-12-06: LOOP held and the encoder turned loops several blocks): how many
+    // blocks from loop_block the loop runs over, 1 or more.
+    uint16_t loop_blocks = 1;
     bool blocks_on = false;
+    // Found OS 0.10.21: the punch-ins played while the song ran, each with its block (BlockPunch); with `blocks_on`,
+    // `punches` above is laid out from them.
+    std::array<BlockPunch, song_punches> block_fx {};
+    uint16_t block_fx_count = 0;
     bool add_punch(const SongPunch& p) { if (punch_count == punches.size()) return false; punches[punch_count++] = p; return true; }
+    bool add_block_fx(const BlockPunch& p) { if (block_fx_count == block_fx.size()) return false; block_fx[block_fx_count++] = p; return true; }
+    // Whether block b carries punch-in FX (the Song page's FX tag and outline).
+    bool block_has_fx(unsigned b) const { for (unsigned n = 0; n < block_fx_count; ++n) if (block_fx[n].block == b) return true; return false; }
+    // The loop's last block (loop_block when it loops one), or -1 with no loop.
+    int loop_last() const { return loop_block < 0 ? -1 : loop_block + int(std::max<uint16_t>(loop_blocks, 1)) - 1; }
+    bool block_looped(unsigned b) const { return loop_block >= 0 && int(b) >= loop_block && int(b) <= loop_last(); }
     int clip_at(unsigned track, unsigned bar) const {
         for (unsigned n = 0; n < count; ++n)
             if (clips[n].track == track && bar >= clips[n].bar && bar < clips[n].end()) return int(n);

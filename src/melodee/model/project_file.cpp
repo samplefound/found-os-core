@@ -474,10 +474,18 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
     w.end(at);
     if (project.owned && song.blocks_on) { // Found OS 0.10.10: the song's blocks, the lanes above laid out from them; older builds skip it
         at = w.begin("SBLK");
-        w.u8(1); // the section's version
+        w.u8(2); // the section's version: 2 (Found OS 0.10.21) adds what follows the loop
         w.u16(song.block_count);
         for (unsigned n = 0; n < song.block_count; ++n) { w.u8(song.blocks[n].sequence); w.u16(song.blocks[n].repeats); }
         w.i16(song.loop_block);
+        // Found OS 0.10.21, after what 0.10.10 to 0.10.20 read: how many blocks the loop runs over (they loop its first
+        // alone), and each block's punch-ins (they play SPCH, below, which holds them laid out at their bars as saved).
+        w.u16(song.loop_blocks);
+        w.u16(song.block_fx_count);
+        for (unsigned n = 0; n < song.block_fx_count; ++n) {
+            const auto& e = song.block_fx[n];
+            w.u16(e.block); w.u16(e.bar); w.u8(e.step); w.u8(e.length); w.u8(e.kind); w.u8(e.target); w.u8(e.depth);
+        }
         w.end(at);
     }
     for (unsigned b = 0; b < bus_count; ++b) {
@@ -514,10 +522,10 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
     at = w.begin("TRNS"); // each track's transposition
     for (unsigned t = 0; t < track_count; ++t) w.i16(project.tracks[t].transpose);
     w.end(at);
-    at = w.begin("SPCH"); // punches written into the song
-    w.u16(project.song.punch_count);
-    for (unsigned n = 0; n < project.song.punch_count; ++n) {
-        const auto& e = project.song.punches[n];
+    at = w.begin("SPCH"); // punches written into the song (Found OS 0.10.21: a song of blocks, laid out from its blocks' FX)
+    w.u16(laid.punch_count);
+    for (unsigned n = 0; n < laid.punch_count; ++n) {
+        const auto& e = laid.punches[n];
         w.u16(e.bar); w.u8(e.step); w.u8(e.length); w.u8(e.kind); w.u8(e.target); w.u8(e.depth);
     }
     w.end(at);
@@ -1043,6 +1051,7 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
     bool links_known = false;     // SEQL: saved since sequence links
     bool mutes_known = false;     // SEQL version 2: saved since scenes keep mutes
     bool home_known = false;      // HOME: saved since Found OS 0.10, its sequences owning their notes
+    bool block_fx_read = false;   // SBLK version 2: saved since Found OS 0.10.21, the song's punch-ins kept with their blocks
     std::bitset<track_count> kinds_known; // KITK: the kits whose kind is saved (Found OS 0.9.1)
     std::array<std::bitset<pattern_count>, track_count> played_on; // KEPT: patterns whose punches may reach past their end
     if (data.size() < 8 || std::memcmp(data.data(), magic, 8)) return "not a Found OS project";
@@ -1843,7 +1852,7 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
         } else if (name == "TRNS") {
             for (unsigned t = 0; t < track_count && r.ok; ++t) project->tracks[t].transpose = int8_t(std::clamp(r.i16(), -12, 12));
         } else if (name == "SBLK") { // Found OS 0.10.10: the song's blocks (model/song_blocks.h); its lanes laid out from them below
-            r.u8(); // the section's version
+            const unsigned version = r.u8();
             auto& song = project->song;
             const unsigned count = r.u16();
             song.block_count = 0;
@@ -1856,6 +1865,21 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             const int loop = r.i16();
             song.loop_block = int16_t(r.ok && loop >= 0 && loop < int(song.block_count) ? loop : -1);
             song.blocks_on = true;
+            song.loop_blocks = 1;
+            song.block_fx_count = 0;
+            if (version >= 2 && r.ok) { // Found OS 0.10.21: the loop's blocks and the blocks' punch-ins (else SPCH's go to them below)
+                song.loop_blocks = uint16_t(std::max(1u, r.u16()));
+                const unsigned fx = r.u16();
+                for (unsigned k = 0; k < fx && r.ok; ++k) {
+                    BlockPunch e;
+                    e.block = uint16_t(r.u16()); e.bar = uint16_t(std::min<unsigned>(r.u16(), song_bars));
+                    e.step = uint8_t(r.u8() % 16); e.length = uint8_t(std::max(1u, r.u8()));
+                    e.kind = uint8_t(r.u8() % punch_kinds); e.target = uint8_t(r.u8()); e.depth = uint8_t(std::min(100u, r.u8()));
+                    if (e.target != 255 && e.target >= track_count) e.target = 255;
+                    if (r.ok && e.block < song.block_count) song.add_block_fx(e);
+                }
+                block_fx_read = r.ok;
+            }
         } else if (name == "SPCH") {
             unsigned count = r.u16();
             for (unsigned k = 0; k < count && r.ok; ++k) {
@@ -2012,6 +2036,14 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
     // fit; no block is taken out). An older song (no SBLK) keeps its clips: the shell reads them as blocks as it opens
     // the project (model/song_blocks.h open_song_blocks()).
     if (!project->owned) project->song.blocks_on = false;
+    // Found OS 0.10.21: a song of blocks saved before its blocks kept their punch-ins (SBLK version 1, 0.10.10 to 0.10.20)
+    // has them at their bars (SPCH): each goes to the block whose bars hold its start (model/song_blocks.h), and one that
+    // falls in no block is dropped (`report.song_fx_dropped`: the shell keeps the file as it was beside it).
+    if (project->song.blocks_on && !block_fx_read) {
+        const unsigned punches = project->song.punch_count;
+        report.song_fx_dropped = punches_onto_blocks(project->song, FactsCache(*project, *patterns));
+        report.song_fx = punches - report.song_fx_dropped;
+    }
     if (project->song.blocks_on) lay_out_blocks(*project, *patterns, true);
     if (opened) *opened = report;
     target = *project;
