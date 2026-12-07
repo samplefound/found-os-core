@@ -56,6 +56,7 @@
 #include "melodee/model/mod_matrix.h"
 #include "melodee/engine/arp.h"
 #include "melodee/model/note_edits.h"
+#include "melodee/model/sequence_columns.h"
 #include "melodee/model/chords.h"
 #include "melodee/model/progression.h"
 #include "melodee/model/project_file.h"
@@ -10828,6 +10829,71 @@ void arp_modes() {
     }
 }
 
+// Found OS 0.10.25, Fix on Roll: the chord number one Render press's notes share (Event::chord). It tells two notes
+// apart, goes through the file as CHRD (written only when a note of the pattern has one, read back by place in EVNT),
+// and a copy of notes inside one pattern (Double Seq, a pass written out) takes numbers of its own, so a number never
+// names two chords.
+void chord_numbers() {
+    Event a; a.tick = 18; a.key = 67; a.chord = 1;
+    Event b = a; b.chord = 0;
+    CHECK(a != b);
+    Pattern p;
+    p.length = 2 * 384;
+    const uint8_t keys[] {67, 70, 72, 75};
+    for (unsigned n = 0; n < 4; ++n) { Event e; e.tick = 18 + 4 * n; e.key = keys[n]; e.length = 150; e.chord = 1; CHECK(p.add(e)); }
+    for (unsigned n = 0; n < 3; ++n) { Event e; e.tick = 196 + 4 * n; e.key = uint8_t(65 + 3 * n); e.chord = 2; CHECK(p.add(e)); }
+    Event alone; alone.tick = 576; alone.key = 70; CHECK(p.add(alone));
+    CHECK(highest_chord(p.events) == 2 && next_chord(p) == 3);
+    // The file: CHRD with the numbers, read back as they were; a pattern with none writes none.
+    auto project = std::make_unique<Project>();
+    auto bank = std::make_unique<PatternBank>();
+    bank->at[4][1] = p;
+    Pattern plain = p;
+    for (auto& e : plain.events) e.chord = 0;
+    bank->at[5][1] = plain;
+    const auto data = save_project(*project, *bank);
+    const std::string tag(data.begin(), data.end());
+    size_t chrd = tag.find("CHRD");
+    CHECK(chrd != std::string::npos && tag.find("CHRD", chrd + 4) == std::string::npos); // one pattern's, not the plain one's
+    auto back = std::make_unique<Project>();
+    auto back_bank = std::make_unique<PatternBank>();
+    CHECK(load_project(data, *back, *back_bank).empty() && back_bank->at[4][1] == p && back_bank->at[5][1] == plain);
+    CHECK(back_bank->at[4][1].events[3].chord == 1 && back_bank->at[4][1].events[4].chord == 2 && !back_bank->at[4][1].events[7].chord);
+    {
+        auto none = std::make_unique<PatternBank>();
+        none->at[5][1] = plain;
+        const auto bytes = save_project(*project, *none);
+        CHECK(std::string(bytes.begin(), bytes.end()).find("CHRD") == std::string::npos);
+    }
+    // Double Seq: the new half's chords numbered afresh, the first half's kept; none renumbered off a plain note.
+    Pattern twice = p;
+    CHECK(double_pattern(twice, 4 * 384));
+    std::set<uint16_t> first_half, second_half;
+    for (const auto& e : twice.events) if (e.chord) (e.tick < p.length ? first_half : second_half).insert(e.chord);
+    CHECK((first_half == std::set<uint16_t> {1, 2}) && (second_half == std::set<uint16_t> {3, 4}));
+    for (const auto& e : twice.events) if (e.tick == 576 + p.length) CHECK(!e.chord);
+    // Written out to three passes: every pass's chords numbers of their own.
+    Pattern thrice = p;
+    CHECK(write_out(thrice, 3 * p.length));
+    std::set<uint16_t> all;
+    unsigned numbered = 0;
+    for (const auto& e : thrice.events) if (e.chord) { all.insert(e.chord); ++numbered; }
+    CHECK(numbered == 21 && all.size() == 6);
+    // Renumbering past 65535: the copy's notes stand alone.
+    std::vector<Event> copies {a, a};
+    uint16_t high = 0xffff;
+    renumber_chords(copies, high);
+    CHECK(!copies[0].chord && !copies[1].chord && high == 0xffff);
+    high = 7;
+    copies = {a, a, b};
+    renumber_chords(copies, high);
+    CHECK(copies[0].chord == 8 && copies[1].chord == 8 && !copies[2].chord && high == 8);
+    // An arp's notes are a run, not the chord they came from.
+    std::vector<Event> chord;
+    for (unsigned n = 0; n < 3; ++n) { Event e; e.tick = 0; e.key = uint8_t(60 + 4 * n); e.length = 96; e.chord = 5; chord.push_back(e); }
+    for (const auto& e : arp_events(chord, 0, arp_default_rate, 1, 50, 96 * 4, -1, 127)) CHECK(!e.chord);
+}
+
 void release_curve() {
     CHECK(std::fabs(release_seconds(0) - 0.003f) < 1e-6f && std::fabs(release_seconds(100) - 20.003f) < 1e-3f);
     CHECK(release_seconds(70) < 5.0f && release_seconds(72) > 5.0f);  // 5 s at about 71 %
@@ -10979,6 +11045,7 @@ void stop_twice() {
 }
 
 int main() {
+    chord_numbers(); // Found OS 0.10.25
     release_curve(); // Found OS 0.10.13
     arp_modes(); // Found OS 0.10.18
     generate_layout_model(); // Found OS 0.9: the Generate layout, its files and the live source's hook

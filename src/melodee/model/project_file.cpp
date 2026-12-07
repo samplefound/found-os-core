@@ -366,6 +366,15 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
                     if (pattern.events[n].condition != trig_always) { w.u32(n); w.u8(pattern.events[n].condition); }
                 w.end(at);
             }
+            uint32_t chorded = 0;
+            for (const auto& e : pattern.events) chorded += e.chord != 0;
+            if (chorded) { // Found OS 0.10.25: each note's chord number (Event::chord), by its place in EVNT, only when one has one
+                at = w.begin("CHRD");
+                w.u8(t); w.u8(p); w.u32(chorded);
+                for (uint32_t n = 0; n < pattern.events.size(); ++n)
+                    if (pattern.events[n].chord) { w.u32(n); w.u16(pattern.events[n].chord); }
+                w.end(at);
+            }
             if (pattern.feel != Feel {}) { // its feel (roadmap P1): strength, swing, humanize, its groove
                 const auto& f = pattern.feel;
                 at = w.begin("FEEL");
@@ -1364,6 +1373,16 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
                 uint32_t place = r.u32();
                 unsigned condition = r.u8();
                 if (r.ok && place < pattern.events.size() && condition < trig_count) pattern.events[place].condition = uint8_t(condition);
+            }
+        } else if (name == "CHRD") { // Found OS 0.10.25: the chords one Render press played (Event::chord); without it each note stands alone
+            unsigned t = r.u8(), p = r.u8();
+            if (t >= track_count || p >= pattern_count) continue;
+            auto& pattern = patterns->at[t][p];
+            uint32_t count = std::min<uint32_t>(r.u32(), max_pattern_events);
+            for (uint32_t k = 0; k < count && r.ok; ++k) {
+                uint32_t place = r.u32();
+                unsigned chord = r.u16();
+                if (r.ok && place < pattern.events.size()) pattern.events[place].chord = uint16_t(chord);
             }
         } else if (name == "TNAM") { // tracks named on the Name sheet; without it, each named after its sound
             unsigned version = r.u8(), count = r.u8();

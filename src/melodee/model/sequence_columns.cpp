@@ -48,15 +48,19 @@ bool write_out(Pattern& p, uint32_t length, unsigned* hidden, unsigned* dropped)
     const std::vector<Event> events = p.events;
     const std::vector<MotionPoint> points = p.motion;
     const std::vector<PatternPunch> punches = p.punches;
+    uint16_t chords = highest_chord(p.events); // Found OS 0.10.25: each pass's chords numbered afresh
     for (uint32_t base = own; base < length; base += own) {
+        std::vector<Event> pass;
         for (const auto& e : events) { // in order of tick, so each pass follows the last
             if (base + e.tick >= length) break;
             if (p.own_lane(e.key)) continue; // a kit lane of its own length loops from the top, as it did
-            if (p.events.size() >= max_pattern_events) { ++lost; continue; }
+            if (p.events.size() + pass.size() >= max_pattern_events) { ++lost; continue; }
             Event copy = e;
             copy.tick = base + e.tick;
-            p.events.push_back(copy);
+            pass.push_back(copy);
         }
+        renumber_chords(pass, chords);
+        p.events.insert(p.events.end(), pass.begin(), pass.end());
         for (const auto& m : points) {
             if (base + m.tick >= length) break;
             if (p.motion.size() >= motion_points) { ++lost; continue; }

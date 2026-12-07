@@ -143,11 +143,43 @@ void Pattern::fit_lanes() {
     lanes.erase(std::remove_if(lanes.begin(), lanes.end(), [&](const LaneLength& l) { return !l.length || l.length >= length; }), lanes.end());
 }
 
+uint16_t highest_chord(const std::vector<Event>& events) {
+    uint16_t high = 0;
+    for (const auto& e : events) high = std::max(high, e.chord);
+    return high;
+}
+
+uint16_t next_chord(const Pattern& p) {
+    const uint16_t high = highest_chord(p.events);
+    if (high < 0xffff) return uint16_t(high + 1);
+    std::vector<bool> used(0x10000, false);
+    for (const auto& e : p.events) used[e.chord] = true;
+    for (unsigned n = 1; n < used.size(); ++n) if (!used[n]) return uint16_t(n);
+    return 0;
+}
+
+void renumber_chords(std::vector<Event>& copies, uint16_t& high) {
+    std::vector<std::pair<uint16_t, uint16_t>> made; // a number among the copies, and the one it becomes
+    for (auto& e : copies) {
+        if (!e.chord) continue;
+        auto at = std::find_if(made.begin(), made.end(), [&](const auto& m) { return m.first == e.chord; });
+        if (at == made.end()) {
+            made.push_back({e.chord, high < 0xffff ? ++high : uint16_t(0)});
+            at = made.end() - 1;
+        }
+        e.chord = at->second;
+    }
+}
+
 bool double_pattern(Pattern& p, uint32_t max_length, bool copy) {
     if (p.length * 2 > max_length) return false;
     p.cut(p.length); // nothing hidden past the end comes back
     size_t count = copy ? p.events.size() : 0;
-    for (size_t n = 0; n < count && p.events.size() < max_pattern_events; ++n) { Event e = p.events[n]; e.tick += p.length; p.events.push_back(e); }
+    std::vector<Event> copies; // Found OS 0.10.25: the new half's chords numbered afresh
+    for (size_t n = 0; n < count && p.events.size() + copies.size() < max_pattern_events; ++n) { Event e = p.events[n]; e.tick += p.length; copies.push_back(e); }
+    uint16_t high = highest_chord(p.events);
+    renumber_chords(copies, high);
+    p.events.insert(p.events.end(), copies.begin(), copies.end());
     size_t points = copy ? p.motion.size() : 0; // its motion too, as far as there is room
     for (size_t n = 0; n < points && p.motion.size() < motion_points; ++n) { MotionPoint m = p.motion[n]; m.tick += p.length; p.motion.push_back(m); }
     size_t kept = copy ? p.punches.size() : 0; // and its kept punches (pad-fx C)

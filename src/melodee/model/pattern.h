@@ -58,10 +58,14 @@ struct Event {
     // A kit pad's, played on Chop while Seq Record ran: the slice + 1 of the pad's sample's chop it plays, as the chop
     // is now (0: the pad's own region). The kit keeps no pad for it (model/slice_hits.h).
     uint8_t slice = 0;
+    // Found OS 0.10.25 (Fix on Roll, Worn PK 2026-12-06): the chord it was played in, a number the notes of one Render
+    // press share, no other chord of its pattern using it; 0 none. Kept as CHRD, which older builds skip, so they read
+    // the notes as separate notes.
+    uint16_t chord = 0;
     bool operator==(const Event& o) const {
         return tick == o.tick && length == o.length && key == o.key && velocity == o.velocity && chance == o.chance && flags == o.flags &&
                pitch == o.pitch && ratchet == o.ratchet && ramp == o.ramp && pitch_ramp == o.pitch_ramp && condition == o.condition &&
-               cutoff == o.cutoff && slice == o.slice;
+               cutoff == o.cutoff && slice == o.slice && chord == o.chord;
     }
     bool operator!=(const Event& o) const { return !(*this == o); }
     unsigned hits() const { return std::clamp<unsigned>(ratchet, 1, max_ratchet); }
@@ -340,6 +344,14 @@ void scale_pattern(Pattern& p, bool slower);          // Half / Double Speed: ev
 // A file from before kept punches ended with their pattern: one reaching past the end was played on from the start.
 // Each as it was heard, in two parts (lay_punch); one longer than its pattern (left by Half Seq then) ends with it.
 void split_punches(Pattern& p);
+// Found OS 0.10.25, chord numbers (Event::chord). The highest among `events`; one `p` uses for no chord yet (past
+// its highest, else the lowest free; 0 when all 65535 are taken); and copies of notes about to go into a pattern
+// whose highest number is `high` (Double Seq's new half, a pass written out, a paste, a split's second halves), each
+// chord number among them made a new one past `high`, which moves on with them, so a number never names two chords
+// (past 65535 a copy's chord stands as separate notes).
+uint16_t highest_chord(const std::vector<Event>& events);
+uint16_t next_chord(const Pattern& p);
+void renumber_chords(std::vector<Event>& copies, uint16_t& high);
 // The tick a recorded note lands on with Rec Quantize: the nearest step of
 // Q; past the last step, the first (next time round).
 uint32_t quantise_tick(const Pattern& p, uint32_t tick);

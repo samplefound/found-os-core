@@ -116,6 +116,7 @@ std::vector<Event> arp_events(const std::vector<Event>& notes, unsigned mode, un
             e.length = uint16_t(std::clamp<uint32_t>(std::min<uint32_t>(each * std::clamp(gate, 1u, 100u) / 100, end - t), 1, 0xffff));
             e.velocity = uint8_t(std::clamp(velocity, 1, 127));
             e.ratchet = 1; e.ramp = 0; e.pitch_ramp = 0;
+            e.chord = 0; // Found OS 0.10.25: an arp's notes are a run, not the chord they came from
             if (lane >= 0) { e.key = uint8_t(lane); e.pitch = int8_t(std::clamp(key - 60, -48, 48)); }
             else e.key = uint8_t(std::clamp(key, 0, 255));
             for (size_t n = first; n < last; ++n)
