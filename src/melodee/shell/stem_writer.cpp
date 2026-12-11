@@ -15,14 +15,14 @@ StemWriter::~StemWriter() {
     if (thread.joinable()) thread.join();
 }
 
-bool StemWriter::open(const std::vector<std::string>& paths, unsigned rate) {
+bool StemWriter::open(const std::vector<std::string>& paths, unsigned rate, unsigned bits) {
     streams.clear();
     pending.assign(paths.size(), {});
     peaks.assign(paths.size(), 0.0f);
     over.store(false); write_failed.store(false);
     for (const auto& path : paths) {
         auto stream = std::make_unique<WavStream>();
-        if (!stream->open(path, rate, 32)) { streams.clear(); return false; }
+        if (!stream->open(path, rate, bits)) { streams.clear(); return false; }
         streams.push_back(std::move(stream));
     }
     if (!thread.joinable()) thread = std::thread([this] { run(); });

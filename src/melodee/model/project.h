@@ -606,6 +606,10 @@ struct Project {
     // project here, and an older file once converted; false only for an older file that could not be (it is played
     // and written back as it came, model/sequence_columns.h).
     bool owned = true;
+    // Found OS 0.10.32 (Worn PK, 2026-12-11): made from his track template (Found OS's shell/track_template.h): tracks
+    // 1 to 14 named as his Live 3 and Logic template, each empty until its type is picked (TPLT in the file). False for
+    // a project made before, which keeps every older behavior.
+    bool templated = false;
     // Found OS 0.10: sequence n's tempo, key and scale as it plays them (its own, else the project's home ones).
     unsigned scene_tempo(unsigned n) const { const unsigned own = scenes[n % pattern_count].tempo; return own ? own : home_tempo; }
     unsigned scene_root(unsigned n) const { const unsigned own = scenes[n % pattern_count].root; return own == scene_home ? home_root : own; }

@@ -270,6 +270,11 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         w.u16(project.home_tempo); w.u8(project.home_root); w.u8(project.home_scale);
         w.end(at);
     }
+    if (project.templated) { // Found OS 0.10.32: made from the track template; an older build skips it
+        at = w.begin("TPLT");
+        w.u8(1); // the section's version; a later one adds after it
+        w.end(at);
+    }
     at = w.begin("PVER"); // which engine parameters TRAK's values cover
     w.u8(params_version);
     w.end(at);
@@ -1116,6 +1121,8 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             home_known = true;
             project->home_tempo = uint16_t(std::clamp<unsigned>(r.u16(), 300, 3000));
             project->home_root = uint8_t(r.u8() % 12); project->home_scale = uint8_t(r.u8());
+        } else if (name == "TPLT") { // Found OS 0.10.32: made from the track template
+            project->templated = r.u8() >= 1;
         } else if (name == "PVER") {
             file_version = r.u8();
         } else if (name == "KGVR") {

@@ -24,9 +24,10 @@ public:
     static constexpr unsigned chunk_frames = 65536;          // 512 kB of stereo float a file at a time
     static constexpr size_t most_bytes = size_t(640) << 20;  // the queue's most (the MPC has about 1.5 GB free)
     ~StemWriter();
-    // Service thread: the files, each made new as stereo 32-bit float at `rate` Hz; false when one could not be made
-    // (none are kept then). Only while nothing is being written (done()).
-    bool open(const std::vector<std::string>& paths, unsigned rate);
+    // Service thread: the files, each made new as stereo 32-bit float at `rate` Hz (Found OS 0.10.32: or `bits` 24 or
+    // 16, dithered and clipped as WavStream writes them); false when one could not be made (none are kept then). Only
+    // while nothing is being written (done()).
+    bool open(const std::vector<std::string>& paths, unsigned rate, unsigned bits = 32);
     unsigned files() const { return unsigned(streams.size()); }
     // Service thread: `frames` interleaved stereo frames onto file `n`; false once the queue has run past most_bytes.
     bool add(unsigned n, const float* interleaved, unsigned frames);
