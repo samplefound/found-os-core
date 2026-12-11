@@ -349,9 +349,13 @@ struct RenderSettings {
     uint8_t genre = 3, size = 1, dev = 1, bass = 1, hum = 0, strum = 0, dir = 0;
     std::array<int8_t, 16> voice {}; // each pad's voicing, in steps from the chord as made, pad 1 first
     bool size_touched = false, bass_touched = false; // set by hand: Genre no longer moves it (Render's own picker)
+    // Found OS 0.10.31, Render versions (src/melodee/render/versions.h): each pad's, pad 1 first, 0 the chord as dealt,
+    // else 1 + family * 4 + step (SUS, COLOR, FLIP). Saved after the fields above, so an older build plays it as dealt.
+    static constexpr uint8_t version_codes = 13;
+    std::array<uint8_t, 16> version {};
     bool operator==(const RenderSettings& o) const {
         return rows == o.rows && genre == o.genre && size == o.size && dev == o.dev && bass == o.bass && hum == o.hum && strum == o.strum
-            && dir == o.dir && voice == o.voice && size_touched == o.size_touched && bass_touched == o.bass_touched;
+            && dir == o.dir && voice == o.voice && size_touched == o.size_touched && bass_touched == o.bass_touched && version == o.version;
     }
     bool operator!=(const RenderSettings& o) const { return !(*this == o); }
 };

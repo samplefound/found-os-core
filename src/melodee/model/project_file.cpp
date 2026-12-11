@@ -813,6 +813,7 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         w.u8(rs.genre); w.u8(rs.size); w.u8(rs.dev); w.u8(rs.bass); w.u8(rs.hum); w.u8(rs.strum); w.u8(rs.dir);
         w.u8((rs.size_touched ? 1 : 0) | (rs.bass_touched ? 2 : 0));
         for (auto v : rs.voice) w.u8(uint8_t(v));
+        if (rs.version != decltype(rs.version) {}) for (auto v : rs.version) w.u8(v); // Found OS 0.10.31: only when a pad has one
         w.end(at);
     }
     for (unsigned t = 0; t < track_count; ++t) { // Found OS 0.9: a kit's Generate settings, where not a new Generate's (GenerateSettings)
@@ -1673,6 +1674,10 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             if (!r.ok || t >= track_count || version < 1) continue;
             project->tracks[t].render = rs;
             // Fields a later version adds are read here, after `if (r.done()) continue;`, as FADR's are.
+            if (r.done()) continue;
+            RenderSettings& kept = project->tracks[t].render; // Found OS 0.10.31: each pad's version (older builds stop above)
+            for (auto& v : kept.version) { const unsigned code = r.u8(); v = uint8_t(code < RenderSettings::version_codes ? code : 0); }
+            if (!r.ok) kept.version = {};
         } else if (name == "GNRT") { // Found OS 0.9: a kit's Generate settings; without it a new Generate's (GenerateSettings)
             unsigned t = r.u8(), version = r.u8();
             GenerateSettings g;
