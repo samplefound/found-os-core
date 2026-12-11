@@ -1604,6 +1604,49 @@ void kept_punches() {
     }
 }
 
+// Found OS 0.10.28, REDO BAR's count-in (Command::EditLoop's micros, EngineHost::loop_place()): from Play the bar
+// before the loop plays as written, then only the loop's bars, over and over; a redo from bar 1 counts in on the
+// pattern's last bar. With no anchor, the loop from the first tick, as ever.
+void redo_count_in() {
+    const uint32_t bar = 384, length = 4 * bar;
+    // Track 0 four bars long, its editor's loop on the bar from `from`, anchored at `anchor`, played from `play_at`;
+    // looked at every 97 ticks for five bars, it plays at `expected(tick)` for the tick it played last.
+    auto run = [&](uint32_t from, uint32_t anchor, uint32_t play_at, auto&& expected, const char* what) {
+        auto project = std::make_unique<Project>();
+        auto bank = std::make_unique<PatternBank>();
+        bank->at[0][0].length = length;
+        synth(project->tracks[0], 0);
+        project->tempo = 1200;
+        auto host = std::make_unique<EngineHost>();
+        host->load(*project, *bank);
+        tones_for(*host, *project);
+        Command loop {Command::Type::EditLoop, 0};
+        loop.position = from; loop.index = uint16_t(bar); loop.micros = anchor;
+        CHECK(host->send(loop));
+        Command play {Command::Type::Play};
+        play.position = play_at;
+        CHECK(host->send(play));
+        std::vector<int32_t> out(256);
+        unsigned wrong = 0, seen = 0;
+        for (uint32_t look = play_at + 40; look < play_at + 5 * bar; look += 97) {
+            for (unsigned n = 0; n < 20000 && host->ticks() <= look; ++n) host->render(out.data(), 128, 1);
+            const uint32_t tick = host->ticks() - 1; // the last tick played
+            ++seen;
+            if (host->position_of(0) != int(expected(tick))) {
+                ++wrong;
+                std::printf("  redo_count_in %s: tick %u plays %d, not %u\n", what, tick, host->position_of(0), expected(tick));
+            }
+        }
+        CHECK(seen >= 15 && wrong == 0);
+    };
+    // Bar 2 redone: Play from bar 1 (the count-in), the loop from tick 384 (a bar after Play) on.
+    run(bar, bar, 0, [&](uint32_t tick) { return tick < bar ? tick : bar + (tick - bar) % bar; }, "bar 2");
+    // Bar 1 redone: Play from bar 4, the pattern's last (the count-in), the loop on bar 1 from the bar after.
+    run(0, 4 * bar, 3 * bar, [&](uint32_t tick) { return tick < 4 * bar ? tick % length : (tick - 4 * bar) % bar; }, "bar 1");
+    // No anchor (Roll's LOOP): the loop at once, from the first tick.
+    run(bar, 0, 0, [&](uint32_t tick) { return bar + tick % bar; }, "no anchor");
+}
+
 void punches() {
     // A test signal with no repeats in it: noise.
     auto signal = [](unsigned n) { uint32_t h = n * 2654435761u; return (int32_t(h) >> 8) / 8388608.0f * 0.5f; };
@@ -11045,6 +11088,7 @@ void stop_twice() {
 }
 
 int main() {
+    redo_count_in(); // Found OS 0.10.28
     chord_numbers(); // Found OS 0.10.25
     release_curve(); // Found OS 0.10.13
     arp_modes(); // Found OS 0.10.18

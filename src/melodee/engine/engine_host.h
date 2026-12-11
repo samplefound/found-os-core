@@ -574,6 +574,9 @@ private:
         uint32_t ahead_next = 0, ahead_start = UINT32_MAX, ahead_bar = UINT32_MAX;
         uint8_t ahead_pattern = 255, ahead_queued = 255;
         uint32_t loop_from = 0, loop_ticks = 0; // an editor's loop (Command::EditLoop): only these ticks play; as written (edit_loop())
+        // Found OS 0.10.28, REDO BAR's count-in: the tick since Play (tick_now, the slot's start 0) the loop starts on; before
+        // it the pattern plays as written (loop_place()). 0: the loop from the first tick, as ever.
+        uint32_t loop_anchor = 0;
         uint8_t follow_do = 0;
         uint32_t follow_at = 0;
         // Freeze plan F2b: the track's prints (none: it plays live), and ones unfrozen whose voices still fade; the
@@ -1058,6 +1061,10 @@ private:
     // shell sends it in the pattern's ticks as written; a track at another speed plays them scaled. False with none
     // set, or one that starts past the pattern's end.
     bool edit_loop(unsigned t, uint32_t length, uint32_t& from, uint32_t& span) const;
+    // Found OS 0.10.28: where track t plays `elapsed` ticks after its start in its editor's loop (`at`, its pass `pass` and
+    // where the loop ends, `end`), counted from the loop's anchor (Slot::loop_anchor); false with no loop, or before the
+    // anchor (REDO BAR's count-in), where the pattern plays as written.
+    bool loop_place(unsigned t, uint32_t length, uint64_t elapsed, uint32_t& at, uint32_t& pass, uint32_t& end) const;
     void fit_kept(unsigned t);                                      // track t's pattern or loop changed under its punches
     void drop_kept(unsigned t);                                     // track t left its pattern: its punches end on this tick
     void drop_punches();                                            // the transport stops: the song's punch and the kept ones let go

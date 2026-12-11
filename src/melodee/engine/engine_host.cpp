@@ -146,7 +146,7 @@ void EngineHost::reload(ProjectPack& pack, bool keep_loops) {
     live_of = {{0, 1, 2, 3}};
     for (auto& k : kept) { k.punch.clear(); k.target = 255; } // pad-fx C
     flex.clear(); flex_pad = 0; flex_waiting = false; flex_now.store(0, std::memory_order_relaxed);
-    if (!keep_loops) for (auto& s : slots) s.loop_from = s.loop_ticks = 0; // another project: the last one's editor's loop is not its own
+    if (!keep_loops) for (auto& s : slots) s.loop_from = s.loop_ticks = s.loop_anchor = 0; // another project: the last one's editor's loop is not its own
     load_state(pack.project, keep_loops);
     snap_mix = true; // its levels from the first block, not eased in from the last project's
     reformatting = false;
@@ -1084,6 +1084,7 @@ void EngineHost::apply(const Command& c) {
     case Type::EditLoop:
         slot.loop_from = c.position;
         slot.loop_ticks = uint32_t(c.index) | uint32_t(uint16_t(c.value)) << 16;
+        slot.loop_anchor = c.micros; // Found OS 0.10.28, REDO BAR: its count-in first (0: none, the loop at once)
         if (running) fit_kept(c.track % track_count); // pad-fx C: its punches in the loop as it is now
         break;
     case Type::Rebase: { // Free length: the take's pattern counts from its own bar, or with the track it fits
@@ -2346,7 +2347,11 @@ void EngineHost::arp_write(unsigned t, Slot& slot, int key, int velocity, unsign
     auto in = [&](uint32_t loop) { int64_t n = elapsed % int64_t(loop); return uint32_t(n < 0 ? n + int64_t(loop) : n); };
     const uint32_t length = std::max<uint32_t>(p.length, 1), lane = p.lane_length(unsigned(key) & 0xff);
     uint32_t at = in(length), from = 0, span = 0;
-    if (edit_loop(t, length, from, span)) at = from + in(span);
+    if (edit_loop(t, length, from, span)) { // Found OS 0.10.28: a loop with an anchor plays as written until it (loop_place())
+        const int64_t anchor = slot.loop_anchor;
+        if (!anchor) at = from + in(span);
+        else if (elapsed >= anchor) at = from + uint32_t((elapsed - anchor) % int64_t(span));
+    }
     if (lane && lane < length) at = in(lane);
     ArpWritten w;
     w.track = uint8_t(t); w.pattern = slot.pattern; w.key = uint16_t(key); w.cutoff = uint8_t(key >> 16); w.velocity = uint8_t(std::clamp(velocity, 1, 127));
@@ -3035,9 +3040,8 @@ void EngineHost::play_pattern_punches(unsigned t, const Pattern& pattern, uint32
 void EngineHost::fit_kept(unsigned t) {
     const auto& slot = slots[t % track_count];
     const Pattern& pattern = *patterns[t % track_count][slot.pattern % pattern_count];
-    uint32_t length = std::max<uint32_t>(pattern.length, 1), elapsed = tick_now - slot.start, at = elapsed % length, end = length;
-    uint32_t from = 0, span = 0;
-    if (edit_loop(t % track_count, length, from, span)) { at = from + elapsed % span; end = from + span; }
+    uint32_t length = std::max<uint32_t>(pattern.length, 1), elapsed = tick_now - slot.start, at = elapsed % length, end = length, pass = 0;
+    loop_place(t % track_count, length, elapsed, at, pass, end);
     for (auto& k : kept) {
         if (!k.due || k.track != t) continue;
         uint32_t until = tick_now;
@@ -3047,6 +3051,17 @@ void EngineHost::fit_kept(unsigned t) {
         }
         k.until = until;
     }
+}
+
+bool EngineHost::loop_place(unsigned t, uint32_t length, uint64_t elapsed, uint32_t& at, uint32_t& pass, uint32_t& end) const {
+    uint32_t from = 0, span = 0;
+    if (!edit_loop(t, length, from, span)) return false;
+    const uint64_t anchor = slots[t % track_count].loop_anchor;
+    if (elapsed < anchor) return false; // REDO BAR's count-in: the pattern as written until the loop starts
+    at = from + uint32_t((elapsed - anchor) % span);
+    pass = uint32_t((elapsed - anchor) / span);
+    end = from + span;
+    return true;
 }
 
 bool EngineHost::edit_loop(unsigned t, uint32_t length, uint32_t& from, uint32_t& span) const {
@@ -3221,8 +3236,7 @@ void EngineHost::tick() {
         uint32_t elapsed = tick_now - slot.start;
         uint32_t at = elapsed % length, end = length; // where its loop ends
         uint32_t pass = elapsed / length; // trig conditions count the pattern's passes from where it began
-        uint32_t from = 0, span = 0;
-        if (edit_loop(t, length, from, span)) { at = from + elapsed % span; pass = elapsed / span; end = from + span; } // its bars over and over
+        loop_place(t, length, elapsed, at, pass, end); // its bars over and over (Found OS 0.10.28: after REDO BAR's count-in)
         Speed sp = speed_of(speeds_now[t].load(std::memory_order_relaxed)); // published as written (its pattern plays scaled)
         positions_now[t].store(int(uint64_t(at) * sp.num / sp.den), std::memory_order_relaxed);
         if (!pattern.punches.empty()) play_pattern_punches(t, pattern, at, end); // pad-fx C: punches kept with it
@@ -3264,9 +3278,8 @@ void EngineHost::play_tick_notes(unsigned t, Slot& slot, uint32_t at_tick, unsig
     const auto& pattern = *patterns[t][pattern_index % pattern_count];
     uint32_t length = std::max<uint32_t>(pattern.length, 1);
     uint32_t elapsed = at_tick - start;
-    uint32_t at = elapsed % length, pass = elapsed / length;
-    uint32_t from = 0, span = 0;
-    if (edit_loop(t, length, from, span)) { at = from + elapsed % span; pass = elapsed / span; } // its bars over and over
+    uint32_t at = elapsed % length, pass = elapsed / length, end = length;
+    loop_place(t, length, elapsed, at, pass, end); // its bars over and over (Found OS 0.10.28: after REDO BAR's count-in)
     if (slot.engine && (at == 0 || !pattern.motion.empty() || slot.locks_on)) play_motion(t, slot, pattern, at);
     const auto& events = pattern.events;
     Slot::Held holding; // this tick's own Slide or Tie, for the notes of a later one
