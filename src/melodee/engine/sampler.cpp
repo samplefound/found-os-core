@@ -150,7 +150,8 @@ void SamplerEngine::aim(Voice& v, const PadSound& sound, const SampleZone* zone,
     const int pad = v.pad;
     // Warp's mode is the kit's FollowHow: Tape is Pitch, the others Time stretch.
     // Warp on by Pitch leaves the pad's Semi and Fine out, as the MPC does.
-    const bool tape = p[FollowHow] == 2, warped = !zone && sound.warped();
+    // Found OS 0.10.34: a pad moved into the sequence's key (PadSound::key_matched) is never Tape and never Beats.
+    const bool tape = p[FollowHow] == 2 && !sound.key_matched, warped = !zone && sound.warped();
     // A zone is in tune by its key from its root; the key has the pad's Semi and the note in it.
     // Round 3 "instrument C": the zone's trim on this pad, cents and tenths of a dB over the file's own.
     const ZoneTrim* trim = zone && multi && pad >= 0 && pad < int(sampler_pads) ? find_trim(trims, unsigned(pad), v.zone_index, sound.sample) : nullptr;
@@ -189,7 +190,7 @@ void SamplerEngine::aim(Voice& v, const PadSound& sound, const SampleZone* zone,
         v.aim.step *= sliding;
         v.aim.advance *= sliding;
     }
-    v.aim.beats = p[FollowHow] == 0 && !(keep_length && shifted);     // a note held to length wants overlapped windows
+    v.aim.beats = p[FollowHow] == 0 && !sound.key_matched && !(keep_length && shifted); // a note held to length wants overlapped windows
     // Volume (dB, as the MPC shows it), Normalize, and velocity by the pad's sensitivity: at 100 the gain follows
     // the velocity (64 is -6 dB, 20 is -16 dB), at 0 every hit is full.
     const float sense = std::clamp(int(sound.velocity_sense) + (zone ? int(zone->velocity) : 0), 0, 100) / 100.0f, curve = v.velocity / 127.0f;

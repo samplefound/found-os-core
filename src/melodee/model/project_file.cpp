@@ -665,6 +665,16 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         for (unsigned n = 0; n < sampler_pads; ++n) if (tr.pads[n].used() && tr.pads[n].loop_xfade) { w.u8(n); w.u8(tr.pads[n].loop_xfade); }
         w.end(at);
     }
+    for (unsigned t = 0; t < track_count; ++t) { // Found OS 0.10.34: kit pads moved into the sequence's key, always the Tones way: pad
+        const auto& tr = project.tracks[t];
+        unsigned used = 0;
+        for (const auto& pad : tr.pads) used += pad.used() && pad.key_matched;
+        if (!used) continue;
+        at = w.begin("PMAT");
+        w.u8(t); w.u8(used);
+        for (unsigned n = 0; n < sampler_pads; ++n) if (tr.pads[n].used() && tr.pads[n].key_matched) w.u8(n);
+        w.end(at);
+    }
     for (unsigned t = 0; t < track_count; ++t) { // kit pads in a colour of their own (Stage's COLOUR, an MPC kit's): pad, 0xRRGGBB
         const auto& tr = project.tracks[t];
         unsigned used = 0;
@@ -1009,6 +1019,29 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         w.u8(uint8_t(s.root)); // its note, after what older builds read
         w.end(at);
     }
+    // Found OS 0.10.33, a sample's key (model/sample_key.h): each sample whose name or sound has been read, or whose key
+    // or tempo was set by hand, its slot in two bytes, then its key, what was set by hand and read, its tempo and its
+    // tuning. Older builds skip it; a project from before opens with none, and its samples' names are read as they load.
+    {
+        unsigned kept = 0;
+        for (unsigned n = 0; n < sample_slots; ++n) {
+            const auto& s = project.samples[n];
+            kept += s.used() && (s.name_read || s.sound_read || s.key_by_hand || s.tempo_by_hand);
+        }
+        if (kept) {
+            at = w.begin("SKEY");
+            w.u8(1); // the section's version; a later one adds after each sample's values
+            w.u16(kept);
+            for (unsigned n = 0; n < sample_slots; ++n) {
+                const auto& s = project.samples[n];
+                if (!s.used() || !(s.name_read || s.sound_read || s.key_by_hand || s.tempo_by_hand)) continue;
+                w.u16(n); w.u8(uint8_t(s.key));
+                w.u8(unsigned(s.key_by_hand) | unsigned(s.tempo_by_hand) << 1 | unsigned(s.name_read) << 2 | unsigned(s.sound_read) << 3);
+                w.u16(s.tempo); w.u8(uint8_t(s.tuning)); w.u8(s.tuning_from);
+            }
+            w.end(at);
+        }
+    }
     // Found OS 0.10.10 (Worn PK, 2026-12-01: "Sample chops should only exist within the project and not affect the main
     // sample"): each used sample's chop the project keeps (SampleChop::own, an empty one too, so its WAV's slices are
     // never read again), a section each: the slot in two bytes, the region, type and amount, the slices' starts and
@@ -1229,6 +1262,11 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
                 unsigned n = r.u8(), ms = r.u8();
                 project->tracks[t].pads[n % sampler_pads].loop_xfade = uint8_t(std::min(ms, max_loop_xfade));
             }
+        } else if (name == "PMAT") { // Found OS 0.10.34: pads moved into the sequence's key; without it none is
+            unsigned t = r.u8();
+            if (t >= track_count) continue;
+            unsigned used = r.u8();
+            for (unsigned k = 0; k < used && r.ok; ++k) { const unsigned n = r.u8(); if (r.ok) project->tracks[t].pads[n % sampler_pads].key_matched = true; }
         } else if (name == "PCOL") { // kit pads' own colours; without it every pad lights in its track's
             unsigned t = r.u8();
             if (t >= track_count) continue;
@@ -1991,6 +2029,23 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             // Its note; a file from before has none, and its samples play as the C they always did.
             const int root = r.done() ? root_none : int(int8_t(r.u8()));
             ref.root = int8_t(root >= 0 && root < 12 ? root : root == root_unread ? root_unread : root_none);
+        } else if (name == "SKEY") { // Found OS 0.10.33: each sample's key, tempo and tuning, and what set them
+            if (r.u8() < 1) continue;
+            const unsigned count = r.u16();
+            for (unsigned k = 0; k < count && r.ok; ++k) {
+                const unsigned n = r.u16();
+                const int key = int8_t(r.u8());
+                const unsigned set = r.u8(), tempo = r.u16();
+                const int tuning = int8_t(r.u8());
+                const unsigned from = r.u8();
+                if (n >= sample_slots || !r.ok) continue;
+                auto& ref = project->samples.edit(n);
+                ref.key = int8_t(key >= 0 && key < 24 ? key : key_none);
+                ref.key_by_hand = set & 1; ref.tempo_by_hand = set >> 1 & 1; ref.name_read = set >> 2 & 1; ref.sound_read = set >> 3 & 1;
+                ref.tempo = uint16_t(tempo >= 300 && tempo <= 3000 ? tempo : 0);
+                ref.tuning = int8_t(std::clamp(tuning, -50, 50));
+                ref.tuning_from = uint8_t(from <= tuning_heard ? from : tuning_unknown);
+            }
         }
         if (!r.ok) return "damaged section " + name;
     }

@@ -24,6 +24,8 @@
 #include "melodee/engine/sample_data.h"
 #include "melodee/engine/onsets.h"
 #include "melodee/engine/root_find.h"
+#include "melodee/engine/tuning_find.h"
+#include "melodee/model/sample_key.h"
 #include "melodee/engine/sampler.h"
 #include "melodee/engine/sfz.h"
 #include "melodee/engine/keygroup.h"
@@ -8244,6 +8246,23 @@ void live_pad_values() {
         CHECK((t.voice[0].flags & tap::Stretch) && std::fabs(t.voice[0].step - 1.5f) < 1e-3f);
         CHECK(std::fabs(after.left - before.left) < 0.02f && after.jump < 0.01f);
     }
+    { // Found OS 0.10.34: a pad moved into the sequence's key (PadSound::key_matched) plays the Tones way on a Tape kit,
+      // its PITCH heard with its length fitted to the tempo (stretched); the same pad not moved plays by speed there, as
+      // Tape does, its PITCH left out (both move on at the tempo's 1.5)
+        PadSound moved = held; moved.warp = warp_seq; moved.own_tempo = 1200; moved.pitch = 5;
+        for (bool matched : {false, true}) {
+            moved.key_matched = matched;
+            auto e = std::make_unique<SamplerEngine>();
+            e->set_samples(&table);
+            e->set_param(sampler::FollowHow, 2); // Tape
+            e->set_tempo(1800);
+            e->set_pad(0, moved);
+            e->note_on(key, 127);
+            run(*e, 20);
+            auto t = tap(*e);
+            CHECK(t.count == 1 && bool(t.voice[0].flags & tap::Stretch) == matched && std::fabs(t.voice[0].step - 1.5f) < 1e-3f);
+        }
+    }
     { // ZONES' trim on an instrument's zone, heard on the note held
         ZoneRig r;
         r.part(zone_tone(440, 0.5f, 44100));
@@ -9283,6 +9302,42 @@ void plugin_macros() {
 
     CHECK(macro_kind(0, 0) == MacroKind::Filter && macro_kind(0, 1) == MacroKind::Echo && macro_kind(0, 2) == MacroKind::Space &&
           macro_kind(int(MacroKind::Space), 0) == MacroKind::Space && macro_kind(99, 1) == MacroKind::Echo);
+}
+
+// Found OS 0.10.33, a sample's tuning off A440 (engine/tuning_find.h): chords of harmonic tones detuned by -30 to +30
+// cents read within 2 cents and clearly; a white noise and silence not known. Measured on the host with this code
+// (2026-12-12): his two files named 434 Hz and 447 Hz read -23.8 and +22.3 cents (clarity 0.58 and 0.63), 43 of his 48
+// SamplesToChop samples 0.32 or more, eight Apple Loops drum breaks 0.04 to 0.13 and a noise 0.007: so 0.3 counts.
+void sample_tunings() {
+    auto chord = [](std::initializer_list<double> notes, double cents, double seconds) {
+        std::vector<float> x(size_t(seconds * 44100));
+        for (double note : notes) {
+            const double f = 440.0 * std::pow(2.0, (note - 69 + cents / 100) / 12);
+            for (size_t n = 0; n < x.size(); ++n) {
+                const double t = double(n) / 44100;
+                double v = 0;
+                for (int h = 1; h <= 6; ++h) v += std::sin(2 * M_PI * f * h * t) / (h * h);
+                x[n] += float(0.2 * v);
+            }
+        }
+        return x;
+    };
+    for (double cents : {-30.0, -12.0, 0.0, 17.0, 30.0}) {
+        const auto t = find_tuning(chord({55, 58, 62, 67}, cents, 3)); // G minor, G3 to G4
+        CHECK(t.known && std::abs(t.cents - cents) <= 2.0);
+    }
+    const auto one = find_tuning(chord({60}, -25, 1)); // one note, a second long
+    CHECK(one.known && std::abs(one.cents + 25) <= 2.0);
+    std::vector<float> noise(44100 * 5);
+    uint32_t seed = 7;
+    for (auto& v : noise) { seed = seed * 1664525u + 1013904223u; v = float(int32_t(seed >> 8) % 32768 - 16384) / 32768.0f; }
+    const auto hiss = find_tuning(noise);
+    CHECK(!hiss.known && hiss.clarity < 0.1f);
+    CHECK(!find_tuning(std::vector<float>(44100, 0.0f)).known && !find_tuning({}).known);
+    // Read from a name (model/sample_key.h): the key beside the tempo, the tuning in Hz.
+    const auto named = read_name_key("Soul Loop_Strings-other-G minor-110bpm-434hz");
+    CHECK(named.key == make_key(7, true) && named.tempo == 1100 && named.tuned && named.cents == -24);
+    CHECK(read_name_key("Soul Loop-93.00bpm-Gm").key == make_key(7, true) && read_name_key("Brk 5").key == key_none);
 }
 
 // A sample's note (engine/root_find.h): found in a held tone, a low one dying away, an 808's tail and a note off
@@ -11136,6 +11191,7 @@ int main() {
     plugins();
     plugin_transport();
     card_sample_paths();
+    sample_tunings(); // Found OS 0.10.33
     sfz_reader();
     keygroup_reader();
     xpm_writer();

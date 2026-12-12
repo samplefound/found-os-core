@@ -92,6 +92,9 @@ struct LoadedSample {
     BeatGrid beats;          // its own tempo and beats, for Chop's Beats type
     AutoRead autos;          // what Chop's Auto type reads of its sound (engine/auto_chop.h)
     int8_t root = root_unread; // its note (SampleRef::root): a pitch class or root_none; root_unread until it is found
+    // Found OS 0.10.33: its tuning off A440 (engine/tuning_find.h), once measured (`tuning_read`): SampleRef::tuning.
+    float tuning = 0, tuning_clarity = 0;
+    bool tuning_read = false;
     bool ready = false;
     // A multisampled instrument: no frames of its own, so nothing to trim or chop.
     bool instrument = false;
@@ -138,8 +141,9 @@ public:
     ~SampleLibrary();
 
     // MIDI thread: ask for `path` in project slot `slot`; ask for a fresh list.
-    // `find_note`: look for its note (LoadedSample::root) too; a slot that keeps one already does not.
-    bool load(unsigned slot, const std::string& path, bool find_note = true);
+    // `find_note`: look for its note (LoadedSample::root) too; a slot that keeps one already does not. `find_tuning`
+    // (Found OS 0.10.33): measure its tuning (LoadedSample::tuning) too; a slot whose sound was measured does not.
+    bool load(unsigned slot, const std::string& path, bool find_note = true, bool find_tuning = true);
     // MIDI thread: slots asked for by load() not yet read and offered to the audio thread, and instruments still
     // landing (a project's loading).
     unsigned loads_waiting() const {
@@ -229,6 +233,7 @@ public:
     // stems' folder, no mix; `pass` of `passes`. A silent pad stem's file is not kept.
     struct Render {
         bool to_file = false; uint16_t slot = 0; uint32_t frames = 0; char name[40] {};
+        char tail[24] {}; // Found OS 0.10.33: a resample's file name after its number, its sequence's tempo and key ("-90bpm-Cm")
         uint8_t bits = 32;
         bool stems = false, more = false;
         uint8_t pass = 1, passes = 1;
@@ -272,6 +277,11 @@ public:
     Measure measure(unsigned n) const;
     // Slot n's note (LoadedSample::root) once the file at `path` is read there, else root_unread.
     int8_t root_of(unsigned n, const char* path) const;
+    // Found OS 0.10.33: slot `n`'s tuning as measured, when it holds `path` and its sound was measured (`read`).
+    struct Tuning { bool read = false, known = false; int8_t cents = 0; };
+    Tuning tuning_of(unsigned n, const char* path) const;
+    // Found OS 0.10.33, MIDI thread: Settings' TIME ZONE (hours from UTC), which a take's folder and name are dated by.
+    void set_take_zone(int hours) { take_zone.store(hours, std::memory_order_relaxed); }
     // MIDI thread: where the pads on slot `n`'s long sample start, end and loop (44.1 kHz frames), for its chunks
     // there to be held, so a hit sounds at once (shell/stream_holds.h). Those before are let go. Kept for the slot
     // across reloads (SD card access) until asked again.
@@ -310,7 +320,7 @@ public:
     static std::vector<std::string> internal_tops();
 
 private:
-    struct Request { uint16_t slot = 0; char path[sizeof(SampleRef::path)] {}; bool find_note = true; };
+    struct Request { uint16_t slot = 0; char path[sizeof(SampleRef::path)] {}; bool find_note = true, find_tuning = true; };
     void scan();
     void make(const SampleJob& job);
     void hear(const std::string& path);
@@ -372,11 +382,13 @@ private:
         BeatGrid beats;
         AutoRead autos;
         int8_t root = root_none;
+        float tuning = 0, tuning_clarity = 0; // Found OS 0.10.33
+        bool tuning_read = false;
         std::vector<float> peaks; // Shown::peaks
     };
     std::vector<ShapeRead> shapes_read; // under loaded_lock
     void make_streamed(const SampleJob& job, const SampleData& source); // Save Sample, Trim, Extract on a long sample
-    void stream_shape(const std::string& path, ShapeRead& out, bool find_note); // a pool thread
+    void stream_shape(const std::string& path, ShapeRead& out, bool find_note, bool find_tuning); // a pool thread
     // A pool thread: a long MP3, FLAC, Ogg or AIFF as a PCM WAV in the card's cache, to be read from the card as it
     // plays; "" where it is read into memory instead, or (`error`) not at all.
     std::string card_copy(const std::string& path, const SampleCache& copies, std::string& error, bool& refused);
@@ -424,6 +436,7 @@ private:
     std::atomic<unsigned> changes {0};
     std::atomic<unsigned> preview_count {0};
     std::atomic<unsigned> take_count {0};
+    std::atomic<int> take_zone {0}; // Found OS 0.10.33: set_take_zone()
     void save_take();
     // A take drained into Samples/Recorded/TAKE n.wav as it is recorded (with a card): the file, how far it has got,
     // whether its file is open or failed, and whether this take was looked at already.
@@ -441,7 +454,9 @@ private:
     // A sample made here, `data`'s left and right at `rate` Hz (a take, a recall or a render at the device's): written
     // so, as Samples/<folder>/<stem> n.wav when there is a card, kept as written at that rate (keep_capture()),
     // offered to `slot` and listed; `what` names it in a failure.
-    void land(unsigned slot, std::unique_ptr<SampleData> data, unsigned rate, const char* folder, const char* stem, const char* what);
+    // `tail` (Found OS 0.10.33): after the number, a resample's "-90bpm-Cm"; `into`: the file to write instead (a take's).
+    void land(unsigned slot, std::unique_ptr<SampleData> data, unsigned rate, const char* folder, const char* stem, const char* what,
+              const std::string& tail = "", const std::string& into = "");
     // A file this thread has just written, into slot `slot` as a file asked for (dispatch()): a long one is then read
     // from the card as it plays. The MIDI thread puts it on its pad once it is in (Context::files_landed()).
     void load_written(unsigned slot, const std::string& path);

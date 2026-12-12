@@ -110,6 +110,11 @@ struct PadSound {
     uint8_t filter_attack = 0, filter_decay = 50, filter_sustain = 0, filter_release = 11, filter_amount = 0; // 0..100
     uint8_t warp = warp_off;      // warp_off, warp_seq, or 50..200 %
     uint8_t beats = 0;            // # Beats for Warp's Seq, 0 from its length
+    // Found OS 0.10.34 (Worn PK, 2026-12-12: "use whichever algo that has the least amount of affect on the sample"): a
+    // pad TUNE's press moved into the sequence's key (shell/sample_key_jobs.h). It always stretches the Tones way,
+    // whatever the kit's MODE (Beats or Tape): SamplerEngine::aim() never plays it by speed, nor in Beats' windows.
+    // Turning its WARP by hand lets it go. Kept in PMAT; an older build skips it and plays the pad by the kit's MODE.
+    bool key_matched = false;
     int16_t gain = 0;             // hundredths of a dB: Normalize (Shift + B2 on Trim)
     // Roadmap P3: layers 2-4 (the file's LAYR section), layer 1's velocities, and how a hit picks.
     std::array<PadLayer, pad_layers - 1> layers {};
@@ -265,6 +270,9 @@ inline void clear_trims(ZoneTrims& trims, unsigned pad) { for (auto& t : trims) 
 
 // SampleRef::root when no note is known: not looked for yet (its file still being read), or none (below).
 constexpr int8_t root_unread = -1, root_none = -2;
+// Found OS 0.10.33: SampleRef::key when none is set, and where its tuning came from.
+constexpr int8_t key_none = -1;
+constexpr uint8_t tuning_unknown = 0, tuning_named = 1, tuning_heard = 2;
 
 struct SampleRef {
     char path[256] {};  // on the card; empty: free (255 characters: what a project file's text holds)
@@ -280,6 +288,18 @@ struct SampleRef {
     // the project: a pitch class, 0 C .. 11 B. root_none: no single note (a drum, a phrase, a chord, an instrument),
     // and every sample of a project saved before, which plays as a C as it did; root_unread until its file is read.
     int8_t root = root_unread;
+    // Found OS 0.10.33, a sample's key (roadmap item 8; Worn PK, 2026-12-12, mockups/sample-key): its key and tempo, read
+    // from its file name (model/sample_key.h) or set by hand on Stage's TUNE (SHIFT + K1, SHIFT + K2), a hand's value
+    // winning over the name; and its tuning off A440 in cents, from its name ("434hz") or measured in its sound
+    // (engine/tuning_find.h), the name's winning. Nothing is ever guessed from the sound but the tuning. Kept in the
+    // project (SKEY); a project saved before has none, and its samples' names are read when they load.
+    int8_t key = key_none;          // key_none: not set; 0..11 C..B Major, 12..23 C..B Minor
+    uint16_t tempo = 0;             // tenths of a BPM, 0 not set
+    int8_t tuning = 0;              // cents off A440 (-50..50), where tuning_from says it is known
+    uint8_t tuning_from = tuning_unknown; // tuning_unknown, tuning_named or tuning_heard
+    bool key_by_hand = false, tempo_by_hand = false;
+    bool name_read = false;         // its name read for these: once, and again when its file turns up under a new name
+    bool sound_read = false;        // its sound measured for a tuning: once
     bool used() const { return path[0] != 0; }
     // A multisampled instrument, by what it is called: an .sfz, an MPC keygroup
     // program (.xpm, the MPC 3's .xty), a Logic EXS24 instrument (.exs), one
