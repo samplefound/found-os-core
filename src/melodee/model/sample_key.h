@@ -204,6 +204,61 @@ inline std::string take_name_with(const std::string& stem, int key, bool key_han
     return out;
 }
 
+// Found OS 0.10.35 (Worn PK, 2026-12-12: "Yes, fix the names"; his 0.10.34 note 9: a trimmed copy's name did not
+// follow), the name of a file Found OS made (a take, a resample, a trimmed, extracted or saved sample): its tempo and
+// key parts rewritten to what a hand set, as take_name_with() does; where a hand set a value the name has no part for
+// ("Lantern-120.00bpm--trimmed 2" with a key set), the name rebuilt as "<title>-<tempo>bpm-<key>[-<rest>]" ("Lantern-
+// 120.00bpm-Cm-trimmed 2"), a part not set by hand kept as the name has it (or its placeholder). Then `tail` after it
+// ("-Trimmed", "-Slice 3"), and past `most` characters (0: any) the title cut, never the tempo, key or tail.
+inline std::string made_name_with(const std::string& stem, int key, bool key_hand, unsigned tempo, bool tempo_hand,
+                                  const std::string& tail = "", size_t most = 0) {
+    using namespace key_names;
+    const auto parts = tokens(stem);
+    const size_t none = parts.size();
+    size_t at_tempo = none, at_key = none;
+    for (size_t n = 0; n < parts.size() && at_tempo == none; ++n)
+        if (tempo_waits(parts[n].text) || number_then(parts[n].text, "bpm") >= 0) at_tempo = n;
+    auto key_part = [&](size_t n, bool named_only) {
+        int8_t k = key_none;
+        bool named = false;
+        return n < parts.size() && n != at_tempo && (key_waits(parts[n].text) || (key_token(parts[n].text, k, named) && (named || !named_only)));
+    };
+    if (at_tempo < none) { if (key_part(at_tempo + 1, false)) at_key = at_tempo + 1; else if (at_tempo && key_part(at_tempo - 1, false)) at_key = at_tempo - 1; }
+    else for (size_t n = parts.size(); n-- > 1 && at_key == none;) if (key_part(n, true)) at_key = n; // no tempo: a key, its mode named, after the title
+    for (size_t n = 0; n < parts.size() && at_key == none; ++n) if (key_waits(parts[n].text)) at_key = n;
+    const bool tempo_missing = tempo_hand && tempo && at_tempo == none, key_missing = key_hand && key >= 0 && at_key == none;
+    std::string title, after;
+    if (!tempo_missing && !key_missing) { // every value set by hand has its part: rewritten where it is
+        const std::string out = take_name_with(stem, key, key_hand, tempo, tempo_hand);
+        const size_t first = std::min(at_tempo, at_key);
+        const size_t cut = first < none ? parts[first].from : out.size(); // the parts' place stays where it was
+        title = out.substr(0, cut);
+        after = out.substr(cut);
+    } else { // rebuilt: the title, the tempo, the key, then the rest
+        const size_t first = std::min(at_tempo, at_key), last = std::max(at_tempo == none ? 0 : at_tempo, at_key == none ? 0 : at_key);
+        // No part at all: the title is the whole name but the word Found OS put after it, if that is last ("-Trimmed",
+        // "-Slice 3", either with a free name's number, " 2").
+        auto made_tail = [&](const std::string& t) { const std::string w = lower(t); return w.rfind("trimmed", 0) == 0 || w.rfind("slice ", 0) == 0; };
+        const size_t title_end = first < none ? first : parts.size() > 1 && made_tail(parts.back().text) ? parts.size() - 1 : parts.size();
+        title = title_end ? stem.substr(0, parts[title_end - 1].to) : std::string();
+        const size_t rest_from = first < none ? last + 1 : title_end;
+        const std::string tempo_part = tempo_hand ? (tempo ? tempo_text(tempo) + "bpm" : std::string("xxxbpm"))
+                                     : at_tempo < none ? parts[at_tempo].text : tempo ? tempo_text(tempo) + "bpm" : std::string("xxxbpm");
+        const std::string key_part_text = key_hand ? key_file_text(key) : at_key < none ? parts[at_key].text : key_file_text(key);
+        after = "-" + tempo_part + "-" + key_part_text + (rest_from < parts.size() ? "-" + stem.substr(parts[rest_from].from) : std::string());
+        if (title.empty()) after = after.substr(1);
+    }
+    after += tail;
+    const size_t joint = !after.empty() && after[0] != '-' && after[0] != '_' ? 1 : 0; // a cut title loses its separator: one put back
+    if (most && title.size() + after.size() > most) { // the title cut, never the parts or the tail
+        const size_t room = most > after.size() + joint ? most - after.size() - joint : 0;
+        title = title.substr(0, std::max<size_t>(room, std::min<size_t>(1, title.size())));
+        while (title.size() > 1 && (title.back() == ' ' || title.back() == '-' || title.back() == '_')) title.pop_back();
+        if (!after.empty() && after[0] != '-' && after[0] != '_') after = "-" + after;
+    }
+    return title + after;
+}
+
 // The notes of a key, a bit a pitch class: its major or natural minor scale from its root.
 inline uint16_t key_notes(int key) {
     const uint16_t shape = key_minor(key) ? 0x5AD : 0xAB5;

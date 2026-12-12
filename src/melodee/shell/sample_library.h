@@ -131,7 +131,7 @@ struct SampleJob {
     uint16_t target = 0;  // Derive: the slot the new file goes into
     uint32_t from = 0, to = 0; // frames; to 0: the end
     bool edges = false;   // Extract: 2 ms fades where the slice was cut inside the source (shell/chop.h)
-    char name[40] {};     // the file's name, without .wav; a free one is found
+    char name[128] {};    // the file's name, without .wav; a free one is found (Found OS 0.10.35: room for a name's tempo and key)
     char folder[16] {};   // under the card's Samples ("" itself)
 };
 
