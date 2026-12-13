@@ -6563,6 +6563,39 @@ void pad_link_chains() {
     PadSound d = pad; d.link = 2; // B01 -> B02: a link stays in its own bank
     engine->set_pad(16, d); engine->set_pad(17, pad);
     CHECK((pads_heard(16) == std::vector<int> {16, 17}));
+    // Found OS 0.10.37 (roadmap item 9): onto another bank's pad, an MPC kit's simult target. A01 -> B01, and on through
+    // B01's own link in its bank, B02; B02 back to A01 stops there.
+    PadSound e = pad;
+    set_link_target(e, 0, 16);
+    CHECK(e.link_pad == 17 && !e.link && link_target(e, 0) == 16);
+    engine->set_pad(0, e);
+    CHECK((pads_heard(0) == std::vector<int> {0, 16, 17}));
+    PadSound f = pad;
+    set_link_target(f, 17, 0);
+    engine->set_pad(17, f);
+    CHECK((pads_heard(0) == std::vector<int> {0, 16, 17}) && (pads_heard(17) == std::vector<int> {0, 16, 17}));
+    engine->set_pad_mute(16, true); // B01 silent, B02 still reached through it
+    CHECK((pads_heard(0) == std::vector<int> {0, 17}));
+    engine->set_pad_mute(16, false);
+    // set_link_target(): a pad of its own bank as link (1-16), another bank's as link_pad, none past the kit.
+    PadSound g;
+    set_link_target(g, 20, 16);
+    CHECK(g.link == 1 && !g.link_pad && link_target(g, 20) == 16);
+    set_link_target(g, 20, 127);
+    CHECK(!g.link && g.link_pad == 128 && link_target(g, 20) == 127);
+    set_link_target(g, 20, -1);
+    CHECK(!g.link && !g.link_pad && link_target(g, 20) < 0);
+    set_link_target(g, 20, int(sampler_pads));
+    CHECK(link_target(g, 20) < 0);
+    // PAD LINK's knob: Off, then the other pads with a sound, and the pad linked now even if it holds none.
+    std::array<PadSound, sampler_pads> kit {};
+    kit[0].sample = kit[1].sample = kit[16].sample = 1;
+    std::array<uint8_t, sampler_pads> choices {};
+    CHECK(link_choices(kit, 0, choices) == 2 && choices[0] == 1 && choices[1] == 16 && link_choice(kit, 0) == 0);
+    set_link_target(kit[0], 0, 16);
+    CHECK(link_choice(kit, 0) == 2);
+    set_link_target(kit[0], 0, 40); // an MPC kit's target on an empty pad
+    CHECK(link_choices(kit, 0, choices) == 3 && choices[2] == 40 && link_choice(kit, 0) == 3);
 }
 
 
@@ -6582,6 +6615,8 @@ void chop_slices_keep_pad() {
     CHECK(one.pitch == -5 && one.fine == 20 && one.warp == warp_seq && one.own_tempo == 2378 && one.group == 4);
     CHECK(one.play == PadPlay::Gate && one.mono && one.level == 80 && one.pan == -12 && one.filter == PadFilter::Lpf4 && one.cutoff == 40 && one.decay == 30);
     CHECK(one.loop && one.loop_point() == 20000 && one.link == 0 && one.beats == 0 && !one.layered() && one.plain_layers());
+    PadSound far = parent; far.link = 0; far.link_pad = 17; // Found OS 0.10.37: another bank's link goes too
+    CHECK(slice_sound(far, 20000, 30000, 0).link_pad == 0);
     CHECK(slice_sound(parent, 20000, 30000, 0).own_tempo == 924); // the region unknown: the tempo it had
     PadSound by_tempo = parent; by_tempo.beats = 0;
     CHECK(slice_sound(by_tempo, 20000, 30000, 89000).own_tempo == 924);

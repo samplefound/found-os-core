@@ -658,13 +658,14 @@ void SamplerEngine::hit(int pad, int velocity, int semitones, int cutoff, int sl
         if (stopped) return;
     }
     play(sound, pad, velocity, semitones, cutoff, -1);
-    uint32_t played = 1u << (pad % 16); // a bit a pad of the bank
-    for (int at = pad; pads[size_t(at)].link;) {
-        const int linked = pad / 16 * 16 + (pads[size_t(at)].link - 1) % 16;
-        if (played & (1u << (linked % 16))) break; // round to a pad already played
-        played |= 1u << (linked % 16);
+    // Pad Link, onto any pad of the kit since Found OS 0.10.37 (an MPC kit's simult target): a bit a pad of the kit.
+    std::array<uint64_t, (sampler_pads + 63) / 64> played {};
+    played[size_t(pad) / 64] |= uint64_t(1) << (pad % 64);
+    for (int at = pad, linked; (linked = link_target(pads[size_t(at)], unsigned(at))) >= 0; at = linked) {
+        const uint64_t bit = uint64_t(1) << (linked % 64);
+        if (played[size_t(linked) / 64] & bit) break; // round to a pad already played
+        played[size_t(linked) / 64] |= bit;
         if (!pad_muted(unsigned(linked))) play(pads[size_t(linked)], linked, velocity, 0, -1, pad); // a muted pad is silent but links on
-        at = linked;
     }
 }
 

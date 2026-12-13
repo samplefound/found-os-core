@@ -675,6 +675,16 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
         for (unsigned n = 0; n < sampler_pads; ++n) if (tr.pads[n].used() && tr.pads[n].key_matched) w.u8(n);
         w.end(at);
     }
+    for (unsigned t = 0; t < track_count; ++t) { // Found OS 0.10.37: Pad Link onto another bank's pad (an MPC kit's simult target): pad, that pad + 1
+        const auto& tr = project.tracks[t];
+        unsigned used = 0;
+        for (const auto& pad : tr.pads) used += pad.used() && pad.link_pad;
+        if (!used) continue;
+        at = w.begin("PLNK");
+        w.u8(t); w.u8(used);
+        for (unsigned n = 0; n < sampler_pads; ++n) if (tr.pads[n].used() && tr.pads[n].link_pad) { w.u8(n); w.u8(tr.pads[n].link_pad); }
+        w.end(at);
+    }
     for (unsigned t = 0; t < track_count; ++t) { // kit pads in a colour of their own (Stage's COLOUR, an MPC kit's): pad, 0xRRGGBB
         const auto& tr = project.tracks[t];
         unsigned used = 0;
@@ -1267,6 +1277,14 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             if (t >= track_count) continue;
             unsigned used = r.u8();
             for (unsigned k = 0; k < used && r.ok; ++k) { const unsigned n = r.u8(); if (r.ok) project->tracks[t].pads[n % sampler_pads].key_matched = true; }
+        } else if (name == "PLNK") { // Found OS 0.10.37: Pad Link onto another bank's pad; without it a link stays in its bank (PAD4)
+            unsigned t = r.u8();
+            if (t >= track_count) continue;
+            unsigned used = r.u8();
+            for (unsigned k = 0; k < used && r.ok; ++k) {
+                const unsigned n = r.u8(), to = r.u8();
+                if (r.ok && to >= 1 && to <= sampler_pads) set_link_target(project->tracks[t].pads[n % sampler_pads], n % sampler_pads, int(to - 1));
+            }
         } else if (name == "PCOL") { // kit pads' own colours; without it every pad lights in its track's
             unsigned t = r.u8();
             if (t >= track_count) continue;

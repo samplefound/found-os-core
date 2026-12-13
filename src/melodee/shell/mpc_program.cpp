@@ -116,6 +116,15 @@ std::string sampled_only(const std::string& text, const char* open, const char* 
     out.append(text, at, std::string::npos);
     return out;
 }
+// An instrument's first simult target (SimultTarget1-4: the pad 1-128 the MPC plays with it), 0 for none.
+int simult_target(const KeygroupTags& tags) {
+    for (const char* tag : {"SimultTarget1", "SimultTarget2", "SimultTarget3", "SimultTarget4"}) {
+        const auto found = tags.find(tag);
+        const int to = found == tags.end() ? 0 : std::atoi(found->second.c_str());
+        if (to > 0 && to <= int(sampler_pads)) return to;
+    }
+    return 0;
+}
 } // namespace
 
 std::string parse_mpc_program(const std::string& whole, KeygroupProgram& program) {
@@ -230,6 +239,13 @@ std::string import_mpc_program(const std::vector<uint8_t>& file, const std::stri
         pad.sample = uint16_t(slot);
         pad.colour = colours[size_t(instrument.number - 1) % colours.size()];
         ++report.pads;
+    }
+    // Found OS 0.10.37 (roadmap item 9, Worn PK 2026-12-12): each pad's simult target, the pad (1-128) the MPC plays
+    // with it, as its Pad Link. Every MPC kit measured sets one at most (3,155 pads, 2026-12-12): past the first, none.
+    for (const auto& instrument : program.instruments) {
+        const int n = instrument.number - 1;
+        if (n < 0 || n >= int(sampler_pads) || !track.pads[size_t(n)].used()) continue;
+        if (const int to = simult_target(instrument.tags); to > 0 && to - 1 != n) set_link_target(track.pads[size_t(n)], unsigned(n), to - 1);
     }
     if (!report.pads) return "Nothing to import";
     report.tracks = 1;

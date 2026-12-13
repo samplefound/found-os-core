@@ -796,6 +796,8 @@ std::string export_mpc3_project(const Project& project, const PatternBank& patte
                     }
                     fill_sound(instrument, pad, track.pad_muted(n), pad.pitch, pad.play == PadPlay::OneShot);
                     put(instrument, "triggerMode", whole(pad.play == PadPlay::OneShot ? 0 : 1));
+                    // Found OS 0.10.37: its Pad Link as the MPC's first simult target, the pad (1-128) it plays with it.
+                    if (const int to = link_target(pad, n); to >= 0) put(field(instrument, "simultPlayTargets"), "value0", whole(to + 1));
                     const auto& first = plans[n].drum.front();
                     fill_warp(instrument, pad, first, files.info(files.name(first.source, report)), project.tempo / 10.0);
                     ++report.pads;

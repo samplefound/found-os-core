@@ -102,6 +102,11 @@ struct PadSound {
     uint32_t loop_start = 0;      // frames, when not locked
     bool mono = true;             // a new hit stops the pad's last one at any pitch, 16 Levels too (else Poly: they overlap)
     uint8_t link = 0;             // Pad Link: 1..16 a pad of the same bank played with it, 0 none (it links on: roadmap P3)
+    // Found OS 0.10.37 (roadmap item 9, Worn PK 2026-12-12: "Yes, all picks"): Pad Link to a pad of another bank, that
+    // pad + 1 (1..128), 0 none; when set, link is 0. An MPC kit's simult target loads here (Drum Kit Vault's pads each
+    // play B01's noise layer with them). Kept in PLNK; an older build skips it and plays the pad alone. Read and set
+    // both through link_target() and set_link_target().
+    uint8_t link_pad = 0;
     uint8_t offset = 0;           // 0..100: the start waits up to a sixteenth after the hit
     uint8_t velocity_sense = 100; // 0..100: 0 every hit full, 100 soft hits quietest
     bool decay_from_start = false; // One shot: decay from the start (ADSR), else over the decay before the end (MPC's default)
@@ -179,6 +184,39 @@ inline PadSound layer_sound(const PadSound& sound, unsigned n) {
     return one;
 }
 
+// The pad (0-based) that pad `pad`'s Pad Link plays with it, or -1 for none. A pad of its own bank is kept as `link`, so
+// a link inside a bank moves with the bank when the bank is copied; another bank's as `link_pad`, which stays on that pad.
+inline int link_target(const PadSound& sound, unsigned pad) {
+    if (sound.link_pad) return int((sound.link_pad - 1u) % sampler_pads);
+    if (sound.link) return int(pad % sampler_pads / 16 * 16 + (sound.link - 1u) % 16);
+    return -1;
+}
+// Pad `pad`'s Pad Link set to pad `target` (0-based), or to none (-1, or a pad past the kit).
+inline void set_link_target(PadSound& sound, unsigned pad, int target) {
+    sound.link = sound.link_pad = 0;
+    if (target < 0 || target >= int(sampler_pads)) return;
+    if (unsigned(target) / 16 == pad % sampler_pads / 16) sound.link = uint8_t(target % 16 + 1);
+    else sound.link_pad = uint8_t(target + 1);
+}
+// What PLAYBACK's PAD LINK knob (SHIFT + K2) steps through for pad `pad` of `pads` (a kit's 128): Off, then each other
+// pad of the kit that holds a sound, in order, and the pad it links to now even if that one holds none (an MPC kit's
+// target may not). Fills `out` with those pads (0-based), returns how many; the knob's 0 is Off, n is out[n - 1].
+template <typename Pads> unsigned link_choices(const Pads& pads, unsigned pad, std::array<uint8_t, sampler_pads>& out) {
+    const int now = link_target(pads[pad % sampler_pads], pad);
+    unsigned count = 0;
+    for (unsigned n = 0; n < sampler_pads; ++n)
+        if (n != pad % sampler_pads && (pads[n].used() || int(n) == now)) out[count++] = uint8_t(n);
+    return count;
+}
+// Where pad `pad`'s link sits on that knob: 0 Off, n the choice n - 1.
+template <typename Pads> int link_choice(const Pads& pads, unsigned pad) {
+    std::array<uint8_t, sampler_pads> list {};
+    const unsigned count = link_choices(pads, pad, list);
+    const int now = link_target(pads[pad % sampler_pads], pad);
+    for (unsigned n = 0; n < count; ++n) if (list[n] == now) return int(n + 1);
+    return 0;
+}
+
 // A colour (0xRRGGBB) raised to full brightness, its hue and saturation kept; 0 stays 0. A dark kit colour
 // (an MPC's 7F0000) still lights: how bright a pad is says how much it matters (shell/pad_light.h).
 constexpr uint32_t full_colour(uint32_t rgb) {
@@ -211,7 +249,7 @@ inline PadSound slice_sound(const PadSound& parent, uint32_t start, uint32_t end
     one.layers = {};
     one.low_velocity = 1; one.high_velocity = 127;
     one.layer_play = LayerPlay::Velocity;
-    one.link = 0;
+    one.link = one.link_pad = 0;
     one.loop_lock = true; one.loop_start = 0;
     if (parent.warp == warp_seq && parent.beats) {
         if (const uint16_t tempo = beats_tempo(parent.beats, region)) one.own_tempo = tempo;

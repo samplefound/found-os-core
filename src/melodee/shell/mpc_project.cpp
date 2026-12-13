@@ -262,6 +262,8 @@ KeygroupInstrument instrument_tags(const juce::var& instrument, int number_of, c
     t["TuneFine"] = text(integer(instrument, "fineTune"));
     t["Mono"] = truth(flag(instrument, "monophonic"));
     t["MuteGroup"] = text(integer(instrument, "whichMuteGroup"));
+    for (int k = 0; k < 4; ++k) // Found OS 0.10.37: its simult targets, the pads (1-128) it plays with it (Pad Link)
+        t["SimultTarget" + std::to_string(k + 1)] = std::to_string(integer(instrument["simultPlayTargets"], ("value" + std::to_string(k)).c_str()));
     t["VolumeAttack"] = text(number(amp["Attack"], "value0"));
     t["VolumeHold"] = text(number(amp["Hold"], "value0"));
     t["VolumeDecay"] = text(number(amp["Decay"], "value0"));
@@ -665,6 +667,17 @@ std::string import_mpc_project(const std::vector<uint8_t>& file, const std::stri
             read_pad(instrument, layer, unsigned(slot), layered ? 1.0 : samples.to_model(unsigned(slot)), track.pads[size_t(n)], layered);
             track.pads[size_t(n)].colour = colours[size_t(n)];
             ++report.pads;
+        }
+        // Found OS 0.10.37 (roadmap item 9): each pad's first simult target, the pad (1-128) it plays with it, as its Pad Link.
+        for (int n = 0; n < std::min(instruments->size(), mpc_pads); ++n) {
+            if (!track.pads[size_t(n)].used()) continue;
+            const auto& targets = instruments->getReference(n)["simultPlayTargets"];
+            for (int k = 0; k < 4; ++k) {
+                const int to = integer(targets, ("value" + std::to_string(k)).c_str());
+                if (to < 1 || to > int(sampler_pads)) continue;
+                if (to - 1 != n) set_link_target(track.pads[size_t(n)], unsigned(n), to - 1);
+                break;
+            }
         }
 
         std::array<int, 128> pad_of_note;
