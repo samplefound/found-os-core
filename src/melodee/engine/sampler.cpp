@@ -695,6 +695,10 @@ void SamplerEngine::set_pad_mute(unsigned pad, bool on, bool fade) {
     if (on && fade) for (auto& v : voices) if (v.pad == int(pad)) v.choked = true; // fades out over a few milliseconds
 }
 
+void SamplerEngine::stop_pad(unsigned pad) {
+    for (auto& v : voices) if (v.pad == int(pad) || v.pad == int(sampler_pads)) v.choked = true; // fades out over a few milliseconds
+}
+
 void SamplerEngine::set_pad_mutes(const std::array<uint64_t, (sampler_pads + 63) / 64>& bits, bool fade) {
     for (unsigned pad = 0; pad < sampler_pads; ++pad) set_pad_mute(pad, (bits[pad / 64] >> (pad % 64)) & 1, fade);
 }

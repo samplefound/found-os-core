@@ -93,6 +93,8 @@ public:
     void audition(uint16_t sample, uint32_t start, uint32_t end, int velocity, int pad = -1);
     // A sample is about to change: whatever plays it stops now.
     void sample_gone(uint16_t sample);
+    // Found OS 0.10.42: kit pad `pad`'s voices and the audition voice fade out now (a choke's few milliseconds).
+    void stop_pad(unsigned pad);
     // A kit pad shifted by `semitones`, its filter at `cutoff` (0..100; -1 its
     // own): 16 Levels; or slice `slice` of its sample's chop (-1 its own region): Chop under Seq Record (issue 24).
     // note_off for the pad's note releases it.

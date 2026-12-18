@@ -664,6 +664,9 @@ void EngineHost::apply(const Command& c) {
         slot.sampler.set_trim(c.index, c.position, c.micros, int(c.pattern) - 128, c.value);
         break;
     case Type::KeyedRoot: slot.sampler.set_keyed_root(c.value); break;
+    case Type::PadStop: // Found OS 0.10.42: TRIM's point in focus moved; what the pad plays goes (SamplerEngine::stop_pad())
+        if (slot.engine == &slot.sampler) slot.sampler.stop_pad(c.index);
+        break;
     case Type::PadMute: { // Mute Notes (issue 27): what the pad plays rings on
         bool fade = !mutes_notes(slot);
         for (unsigned pad = 0; pad < sampler_pads; ++pad) {

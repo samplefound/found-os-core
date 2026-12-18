@@ -202,7 +202,10 @@ struct Command {
         // Found OS 0.10.16, STOP pressed twice (Worn PK, 2026-12-05: "double pressing stop to kill all sound", as
         // on the Live 3): everything heard fades out over 10 ms (Ease::seconds), then every voice, effect tail, plug-in
         // and Looper loop is silenced (EngineHost::sound_off()). No fields.
-        SoundOff
+        SoundOff,
+        // Found OS 0.10.42 (Worn PK, 2026-12-17, his 0.10.41 step 1: "Sample playback needs to stop once you move between
+        // Start and End"): track, index = kit pad: what that pad and the audition voice play fade out now, as a choke does.
+        PadStop
     };
     enum SubPart : uint16_t { SubLevel, SubPan, SubMute, SubSolo, SubSend0 }; // SubMix's index; SubSend0 + bus
     Command() = default;

@@ -25,6 +25,7 @@
 #include "melodee/engine/onsets.h"
 #include "melodee/engine/root_find.h"
 #include "melodee/engine/tuning_find.h"
+#include "melodee/engine/chord_find.h"
 #include "melodee/model/sample_key.h"
 #include "melodee/engine/sampler.h"
 #include "melodee/engine/sfz.h"
@@ -1047,6 +1048,32 @@ void preview_progressive() {
         for (unsigned b = 0; b < 40; ++b) loudest(engine);
         CHECK(!engine.sounding());
     }
+}
+// Found OS 0.10.42 (Worn PK, 2026-12-17, his 0.10.41 step 1: "Sample playback needs to stop once you move between Start
+// and End"): stop_pad() fades out what a kit pad plays and the audition voice within a block; another pad plays on.
+void pad_stop() {
+    dsp::device_rate.store(44100.0f);
+    SampleData data;
+    data.frames = 441000; data.left.assign(441000, 0.5f); data.right.assign(441000, 0.5f);
+    SamplerEngine::Table table {};
+    table[0] = &data;
+    SamplerEngine engine;
+    engine.set_samples(&table);
+    PadSound pad; pad.sample = 0; pad.play = PadPlay::OneShot;
+    engine.set_pad(0, pad);
+    engine.set_pad(1, pad);
+    engine.note_on(int(sampler_first_note), 127);
+    engine.note_on(int(sampler_first_note) + 1, 127);
+    engine.audition(0, 220500, 264600, 100, 0); // Play to End's voice
+    std::vector<float> l(128, 0.0f), r(128, 0.0f);
+    for (int b = 0; b < 4; ++b) engine.render_stereo(l.data(), r.data(), 128);
+    TrackTaps taps;
+    engine.taps(taps);
+    CHECK(taps.count == 3); // A01, A02 and the audition voice
+    engine.stop_pad(0);
+    for (int b = 0; b < 4; ++b) engine.render_stereo(l.data(), r.data(), 128);
+    engine.taps(taps);
+    CHECK(taps.count == 1 && taps.voice[0].pad == 1); // A02 alone plays on
 }
 void recording() {
     { // A free take ends at 60 s in the buffer; drained to the card as it comes (spill()), it goes on past that, the
@@ -11177,7 +11204,58 @@ void stop_twice() {
     CHECK(peak(heard.size() - 2205, heard.size()) > 0.05f);
 }
 
+// Found OS 0.10.39, the keys a sample's chords fit (engine/chord_find.h): a synthesized C#m F#m A G# (i iv VI V), two
+// seconds each, read chord for chord, in tune and 30 cents sharp, and voted C#m first (4 of 4) with E major's notes the
+// same option; the region counts only its own chords; silence and a single held chord give no options; the fit table.
+// Measured against Essentia on his 201 8-bar windows (2026-12-13): 84 % of frames the same chord, and the two options
+// shown held Moises's key on 56 % (Essentia's 54 %).
+void sample_chords() {
+    auto progression = [](std::initializer_list<std::initializer_list<double>> chords, double cents, double each) {
+        std::vector<float> x;
+        for (const auto& notes : chords) {
+            std::vector<float> part(size_t(each * 44100));
+            for (double note : notes) {
+                const double f = 440.0 * std::pow(2.0, (note - 69 + cents / 100) / 12);
+                for (size_t n = 0; n < part.size(); ++n) {
+                    const double t = double(n) / 44100;
+                    double v = 0;
+                    for (int h = 1; h <= 6; ++h) v += std::sin(2 * M_PI * f * h * t) / (h * h);
+                    part[n] += float(0.2 * v);
+                }
+            }
+            x.insert(x.end(), part.begin(), part.end());
+        }
+        return x;
+    };
+    const int8_t csm = make_key(1, true), fsm = make_key(6, true), a = make_key(9, false), gs = make_key(8, false);
+    for (double cents : {0.0, 30.0}) {
+        const auto x = progression({{49, 56, 61, 64}, {54, 57, 61, 66}, {57, 61, 64, 69}, {56, 60, 63, 68}}, cents, 2.0);
+        const auto t = find_tuning(x);
+        const auto chords = find_chords(x, t.known ? t.cents : 0.0f);
+        CHECK(chords.read);
+        const auto runs = chord_runs(chords, 0, 0);
+        CHECK(runs.size() == 4);
+        if (runs.size() == 4) CHECK(runs[0].chord == csm && runs[1].chord == fsm && runs[2].chord == a && runs[3].chord == gs);
+        const auto heard = heard_keys(chords, 0, 0);
+        CHECK(heard.found() && heard.chords == 4 && heard.option[0].key == csm && heard.option[0].fit == 4);
+        const int second = heard.option[1].key, family = second < 12 ? second : (second + 3) % 12; // the major key with its notes
+        CHECK(second >= 0 && heard.option[1].fit < 4 && family != 4); // not E major's notes again
+        // The first four seconds alone: C#m and F#m.
+        const auto first = heard_keys(chords, 0, 4 * 44100);
+        CHECK(first.chords == 2 && first.option[0].fit == 2);
+    }
+    CHECK(!heard_keys(find_chords(std::vector<float>(44100 * 6, 0.0f), 0), 0, 0).found());
+    CHECK(!heard_keys(find_chords(progression({{49, 56, 61, 64}}, 0, 6.0), 0), 0, 0).found()); // one chord
+    CHECK(find_chords(std::vector<float>(1000, 0.0f), 0).label.empty());
+    // The fit table: C major holds C, Dm, Em, F, G, Am and nothing else; A minor holds Am, Dm, Em, E, C, F, G.
+    unsigned in_c = 0, in_am = 0;
+    for (int chord = 0; chord < 24; ++chord) { in_c += chord_fits(make_key(0, false), chord); in_am += chord_fits(make_key(9, true), chord); }
+    CHECK(in_c == 6 && in_am == 7);
+    CHECK(chord_fits(make_key(9, true), make_key(4, false)) && chord_fits(make_key(9, true), make_key(4, true)) && !chord_fits(make_key(0, false), make_key(4, false)));
+}
+
 int main() {
+    pad_stop(); // Found OS 0.10.42
     redo_count_in(); // Found OS 0.10.28
     chord_numbers(); // Found OS 0.10.25
     release_curve(); // Found OS 0.10.13
@@ -11227,6 +11305,7 @@ int main() {
     plugin_transport();
     card_sample_paths();
     sample_tunings(); // Found OS 0.10.33
+    sample_chords(); // Found OS 0.10.39
     sfz_reader();
     keygroup_reader();
     xpm_writer();

@@ -9,9 +9,9 @@
 #include <vector>
 
 // Found OS 0.10.33, a sample's key (roadmap item 8; Worn PK, 2026-12-11 and 12, mockups/sample-key). A sample's key
-// and tempo come from its file name or from his hands, never from its sound: a key finder measured on his 46 named
-// samples agreed with their names 63 % of the time, and his call (2026-12-12) was "it's up to the user to track down
-// the bpm and key". Pure: the shell, the project file and the host checks read it.
+// and tempo are set from its file name or by his press, never by Found OS on its own. Found OS 0.10.39 REVERSES "never
+// from its sound" (Worn PK, 2026-12-13: "yes, it is a reversal"): TUNE shows the keys its chords fit and a tempo for his
+// ear (engine/chord_find.h), set only by his press. Pure: the shell, the project file and the host checks read it.
 //
 // The name is cut into tokens at '-' and '_' (spaces at a token's ends dropped). A tempo token is digits with a
 // decimal part or none, then "bpm" in any case ("93.00bpm", "137BPM"); "xxxbpm" is one waiting to be filled in. A key

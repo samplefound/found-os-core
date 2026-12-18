@@ -5,6 +5,7 @@
 #include "melodee/engine/bounce.h"
 #include "melodee/shell/expansion_install.h"
 #include "melodee/engine/auto_chop.h"
+#include "melodee/engine/chord_find.h"
 #include "melodee/engine/onsets.h"
 #include "melodee/engine/recall_ring.h"
 #include "melodee/engine/sample_data.h"
@@ -95,6 +96,8 @@ struct LoadedSample {
     // Found OS 0.10.33: its tuning off A440 (engine/tuning_find.h), once measured (`tuning_read`): SampleRef::tuning.
     float tuning = 0, tuning_clarity = 0;
     bool tuning_read = false;
+    // Found OS 0.10.39: its chords a frame (engine/chord_find.h), for the keys TUNE shows while it has none.
+    ChordFrames chords;
     bool ready = false;
     // A multisampled instrument: no frames of its own, so nothing to trim or chop.
     bool instrument = false;
@@ -180,6 +183,9 @@ public:
     // A host check's own pass of the browser (src/melodee/kit_check.cpp): the folder asked for listed on the calling
     // thread, the card's Samples folder from $MELODEE_SAMPLES, as service() lists it. Never called on the unit.
     void list_for_check();
+    // Found OS 0.10.39, a host check's own (src/melodee/key_check.cpp): slot `n` as if a file of `model_mono` (its sides
+    // summed at 44.1 kHz) were read there, analyzed as a load analyzes it. Never called on the unit.
+    void heard_for_check(unsigned n, const std::vector<float>& model_mono);
     // MIDI thread: a file to hear (preview_slot), empty for none; ready()
     // counts the previews that arrived, so the MIDI thread knows when to play one.
     void preview(const std::string& path);
@@ -384,6 +390,7 @@ private:
         int8_t root = root_none;
         float tuning = 0, tuning_clarity = 0; // Found OS 0.10.33
         bool tuning_read = false;
+        ChordFrames chords; // Found OS 0.10.39
         std::vector<float> peaks; // Shown::peaks
     };
     std::vector<ShapeRead> shapes_read; // under loaded_lock
