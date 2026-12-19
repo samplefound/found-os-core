@@ -97,8 +97,8 @@ const EngineInfo& engine_info(EngineKind kind) {
     // parameters; B3 ARP and FX (Melodee's CHORD gone, Render is the only chords; MIX and SENDS are the mixer's).
     static const StageGroups plugin_stage {{{
         {{{stage_info}}, 1},
-        {{{{"PRESETS", StageKind::PluginSound, StagePicture::PluginSound}, {"PANEL", StageKind::PluginScreen, StagePicture::PluginEdit},
-           {"EDIT", StageKind::PluginEdit, StagePicture::PluginEdit}}}, 3},
+        {{{{"PRESETS", StageKind::PluginSound, StagePicture::PluginSound}, {"CARTS", StageKind::PluginCarts, StagePicture::PluginSound},
+           {"PANEL", StageKind::PluginScreen, StagePicture::PluginEdit}, {"EDIT", StageKind::PluginEdit, StagePicture::PluginEdit}}}, 4},
         {{{stage_arp, stage_fx}}, 2},
     }}};
     // Its parameters are PRESETS' three performance knobs (engine/macros.h): each slot's value, whose card, range

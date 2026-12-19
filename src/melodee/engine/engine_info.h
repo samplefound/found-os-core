@@ -83,6 +83,9 @@ enum class StageKind : uint8_t {
     // Found OS (Worn PK, 2026-11-27): an instrument's B1, read only. A keygroup's: its name, layers, files, format,
     // folder, the keys it covers and where it was sampled; a plug-in's: its name, format and maker. Push swaps it.
     Info,
+    // Found OS 0.10.44: CARTS, a DX7 plug-in's cartridges (Dexed's) on its B2 after PRESETS; passed over on a plug-in
+    // that takes none (src/melodee/plugin/carts.h). Appended, so no kind's number moves.
+    PluginCarts,
 };
 // What the picture over the knobs draws.
 enum class StagePicture : uint8_t {
