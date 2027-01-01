@@ -858,6 +858,7 @@ std::vector<uint8_t> save_project(const Project& project, const PatternBank& pat
             for (unsigned k = 0; k < 8 && b * 8 + k < pattern_count; ++k) byte |= unsigned(g.printed.test(b * 8 + k)) << k;
             w.u8(byte);
         }
+        if (g.timing) w.u8(uint8_t(g.timing)); // Found OS 1.0: only where it is set, so the rest of a file is as it was
         w.end(at);
     }
     for (unsigned t = 0; t < track_count; ++t) { // Found OS 0.9: a kit's pad note map, where not Akai's chromatic one (Track::pad_notes)
@@ -1757,7 +1758,10 @@ std::string load_project(const std::vector<uint8_t>& data, Project& target, Patt
             }
             if (!r.ok || t >= track_count || version < 1) continue;
             project->tracks[t].generate = g;
-            // Fields a later version adds are read here, after `if (r.done()) continue;`, as FADR's are.
+            if (r.done()) continue;
+            project->tracks[t].generate.timing = int8_t(std::clamp<int>(int8_t(r.u8()), -GenerateSettings::timings, GenerateSettings::timings)); // Found OS 1.0
+            // Fields a later version adds are read here, after `if (r.done()) continue;`, as FADR's are. A version that
+            // adds one writes the timing before it, 0 or not.
         } else if (name == "PNOT") { // Found OS 0.9: a kit's pad note map; without it Akai's chromatic one (Track::pad_notes)
             unsigned t = r.u8(), version = r.u8(), count = r.u8();
             PadNotes map = chromatic_pad_notes();

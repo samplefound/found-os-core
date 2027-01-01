@@ -37,7 +37,7 @@ inline const char* note_letter(unsigned pitch_class) {
 inline std::string note_name(int key) { return key < 0 ? std::string("-") : std::string(note_letter(unsigned(key) % 12)) + std::to_string(key / 12 - 2); }
 
 inline const char* layout_name(PadLayout layout) {
-    static const char* names[] {"Scale", "Chromatic", "Chords", "16 Levels", "Drums", "Prog", "Render", "Generate"};
+    static const char* names[] {"Scale", "Chromatic", "Chords", "16 Levels", "Drums", "Prog", "Wren", "Frank"}; // Found OS 0.10.45: Render and Generate by the names a person sees (Worn PK, 2026-12-26)
     static_assert(sizeof(names) / sizeof(names[0]) == size_t(PadLayout::Count), "a name for every layout");
     return names[unsigned(layout) % unsigned(PadLayout::Count)];
 }
