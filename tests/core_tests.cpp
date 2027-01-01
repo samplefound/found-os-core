@@ -10386,7 +10386,7 @@ void generate_layout_model() {
     // A new Generate's settings: groove 1 (0), Mechanical (0), every drum on its Original take, As played, unmuted,
     // nothing printed; and the program map's reading held to a kit's (engine/keygroup.h kit_pad_notes()).
     const GenerateSettings g;
-    CHECK(g.groove == 0 && g.stop == 0 && g.printed.none());
+    CHECK(g.groove == 0 && g.stop == 0 && g.timing == 0 && g.printed.none());
     for (unsigned d = 0; d < GenerateSettings::drums; ++d) CHECK(g.take[d] == 0 && g.dens[d] == 3 && !g.mute[d]);
     GenerateSettings h = g;
     CHECK(h == g);
@@ -10433,6 +10433,8 @@ void generate_files() {
     auto& g = kit.generate;
     g.groove = 43; g.stop = 2; g.take = {4, 2, 7, 0}; g.dens = {3, 5, 1, 6}; g.mute = {false, true, false, false};
     g.printed.set(0); g.printed.set(9); g.printed.set(127);
+    const auto untimed = save_project(*project, *bank);
+    g.timing = -23; // Found OS 1.0: Timing, a byte on the end, written only where it is set
     kit.pad_notes[0] = 40; kit.pad_notes[4] = 36; kit.pad_notes[127] = 41; // a fitted map's moves
     project->tracks[2].pad_notes[5] = 99;                                   // a second kit, its map alone
     const GenerateSettings kept = g;
@@ -10471,6 +10473,24 @@ void generate_files() {
         shortened.erase(shortened.begin() + long(at + 8 + 3), shortened.begin() + long(at + 8 + was));
         w = std::make_unique<Project>();
         CHECK(load_project(shortened, *w, *bank).empty() && w->tracks[0].generate == GenerateSettings {} && w->tracks[0].pad_notes == kept_map);
+    }
+    // Timing: the byte on the end and nothing else, so a project with none is the file it always was and an older file
+    // opens at 0; either way round; one past its range is held to it.
+    {
+        auto at_zero = std::make_unique<Project>(*project);
+        at_zero->tracks[0].generate.timing = 0;
+        const auto none = save_project(*at_zero, *bank);
+        CHECK(bytes.size() == none.size() + 1);
+        const auto length = [&](const auto& b) { const size_t at = find(b, "GNRT"); return uint32_t(b[at + 4]) | uint32_t(b[at + 5]) << 8; };
+        CHECK(length(none) == 13 + 1 + (pattern_count + 7) / 8 && length(bytes) == length(none) + 1);
+        auto w = std::make_unique<Project>();
+        CHECK(load_project(none, *w, *bank).empty() && w->tracks[0].generate.timing == 0 && w->tracks[0].generate.groove == 43 && w->tracks[0].generate.printed == kept.printed);
+        CHECK(length(untimed) == length(none));
+        for (const auto& [byte, want] : {std::pair<int, int> {40, 40}, {-40, -40}, {100, 40}, {-128, -40}}) {
+            auto b = bytes;
+            b[find(b, "GNRT") + 8 + length(b) - 1] = uint8_t(int8_t(byte));
+            CHECK(load_project(b, *w, *bank).empty() && w->tracks[0].generate.timing == want);
+        }
     }
     // A later build's fields after these (a byte more in each record) are left for it; these still read.
     {

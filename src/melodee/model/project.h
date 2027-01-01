@@ -369,13 +369,15 @@ struct RenderSettings {
 struct GenerateSettings {
     static constexpr unsigned drums = 4;
     static constexpr uint8_t grooves = 100, stops = 5, takes = 21, densities = 7, as_played = 3;
+    static constexpr int timings = 40; // Found OS 1.0: Timing either way, in ms
     uint8_t groove = 0, stop = 0;
     std::array<uint8_t, drums> take {};
     std::array<uint8_t, drums> dens {as_played, as_played, as_played, as_played};
     std::array<bool, drums> mute {};
     std::bitset<pattern_count> printed {};
+    int8_t timing = 0; // Found OS 1.0: every drum but the kick, this many ms early (-) or late
     bool operator==(const GenerateSettings& o) const {
-        return groove == o.groove && stop == o.stop && take == o.take && dens == o.dens && mute == o.mute && printed == o.printed;
+        return groove == o.groove && stop == o.stop && take == o.take && dens == o.dens && mute == o.mute && printed == o.printed && timing == o.timing;
     }
     bool operator!=(const GenerateSettings& o) const { return !(*this == o); }
 };
