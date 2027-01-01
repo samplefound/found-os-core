@@ -10339,7 +10339,7 @@ void channel_strip_sound() {
 // GenerateSettings at a new Generate's.
 void generate_layout_model() {
     CHECK(unsigned(PadLayout::Render) == 6 && unsigned(PadLayout::Generate) == 7 && unsigned(PadLayout::Count) == 8);
-    CHECK(std::string(layout_name(PadLayout::Generate)) == "Generate" && std::string(layout_name(PadLayout::Render)) == "Render");
+    CHECK(std::string(layout_name(PadLayout::Generate)) == "Frank" && std::string(layout_name(PadLayout::Render)) == "Wren");
     auto choices = [](EngineKind kind) {
         Track t;
         if (kind != EngineKind::None) load_sound(t, kind, 0);
