@@ -677,6 +677,31 @@ void guard_watch() {
         }
         CHECK(silenced == 0);
     }
+    for (float dry : {0.0f, 0.5f, 1.0f, 1.9f}) // a real runaway under it: a loop climbing 60 and 12 dB a second, cleared at each catch
+        for (float climb : {60.0f, 12.0f}) {
+            RunawayWatch w;
+            const float step = std::pow(10.0f, climb / 20 * block / fs);
+            float loop = 0.001f;
+            double over_late = 0, over = 0;
+            for (unsigned b = 0; b < unsigned(120 * fs / block); ++b) {
+                fill(dry);
+                if (w.wants_input()) w.hear(l.data(), r.data(), block, fs);
+                fill(dry + (loop *= step));
+                if (w.check(l.data(), r.data(), block, fs) != V::Calm) loop = 0.001f;
+                const double t = double(block) / fs;
+                if (l[0] > std::max(1.0f, dry) * 1.0001f) { over += t; if (b * block > 30 * fs) over_late += t; }
+            }
+            std::printf("RUNAWAY again, input %.1f, %.0f dB/s: over its input and full scale %.2f s of 120, %.2f s after the first 30\n", double(dry), double(climb), over, over_late);
+            CHECK(over_late == 0 && over < 12); // 1.0.0 let the slow one back again and again for good
+        }
+    { // an infinite sample given to it is no measure of what may come out
+        RunawayWatch w;
+        fill(5); w.check(l.data(), r.data(), block, fs);
+        fill(std::numeric_limits<float>::infinity()); w.hear(l.data(), r.data(), block, fs);
+        unsigned passed = 0;
+        for (unsigned b = 0; b < 300; ++b) { fill(50); passed += w.check(l.data(), r.data(), block, fs) == V::Calm; }
+        CHECK(passed * block <= 0.1 * fs);
+    }
     {
         RunawayWatch hot, boosted;
         for (unsigned b = 0; b < 1000; ++b) {

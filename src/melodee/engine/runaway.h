@@ -23,7 +23,9 @@
 // is silent whenever it is over full scale, or over twice what it is given if that is more, until it has been under
 // that for a second: one that cannot be cleared (a plug-in) never gets another burst up to +12 dBFS, and a hot sound
 // passed through as it is comes back (Found OS 1.0.1: until then it was held to full scale alone, and a hot sound
-// stayed silent for as long as it was hot).
+// stayed silent for as long as it was hot). That is for one catch. Caught again within 30 s, or over that line again
+// once it had come back under it, it is running away still, so from then on it is held to full scale alone, and the
+// second it must stay under it doubles each time, to 32 s. 30 s without another and it starts over.
 //
 // Growing (Found OS 0.8.2, Worn PK, 2026-11-27): a slow climb, as the unit's Shimmer made (0.13 dB a second there),
 // takes minutes to reach +12 dBFS and sits at full scale at the jacks all that while. So the guard also looks at what
@@ -104,6 +106,8 @@ public:
     static constexpr float hold_seconds = 0.05f;  // held over it that long
     static constexpr float calm_seconds = 1.0f;   // under it that long after a trip: heard again
     static constexpr float heard_seconds = 1.0f;  // a hot input counts that long
+    static constexpr float again_seconds = 30.0f; // caught again within it: still running away (Found OS 1.0.1)
+    static constexpr unsigned most_again = 5;     // calm_seconds doubled so often at most: 32 s
     // Growing (above).
     static constexpr float window_seconds = 1.0f;
     static constexpr float quiet_input = 1e-3f;          // -60 dBFS
@@ -126,8 +130,9 @@ public:
     // second with something playing at any time in it is not measured for Growing.
     void hear_notes(bool playing) { if (playing) open = false; }
     void hear(const float* l, const float* r, unsigned frames, float rate) {
-        const float most = block_peak(l, r, frames);
-        if (open) { if (most < quiet_input) in_most = std::max(in_most, most); else open = false; } // a NaN closes it too
+        float most = block_peak(l, r, frames);
+        if (!(most <= std::numeric_limits<float>::max())) { open = false; most = 0; } // not a number, or infinite: no measure of what may come out
+        if (open) { if (most < quiet_input) in_most = std::max(in_most, most); else open = false; }
         const float least = (holding ? 1.0f : loud) / 2; // where twice it passes check()'s line
         if (most > least && most >= heard) { heard = most; heard_left = uint32_t(heard_seconds * rate); }
         else if (heard_left > frames) heard_left -= frames;
@@ -140,16 +145,23 @@ public:
         const float most = block_peak(l, r, frames);
         const bool odd = !(most <= std::numeric_limits<float>::max()); // not a number, or infinite
         const bool grown = !odd && gain <= std::numeric_limits<float>::max() && grows(l, r, frames, rate, most, std::max(gain, 1.0f));
-        // Tripped, it is held to full scale (or twice what it is given) until it is calm: one that cannot be cleared and climbs again (a plug-in)
-        // gets no more bursts up to +12 dBFS meanwhile.
-        const float line = std::max(holding ? 1.0f : loud, 2.0f * heard) * std::max(gain, 1.0f);
+        // Tripped, it is held to full scale (or twice what it is given, the first time) until it is calm: one that
+        // climbs again, cleared or not, gets no more bursts up to +12 dBFS meanwhile.
+        const float line = (holding ? (again ? 1.0f : std::max(1.0f, 2.0f * heard)) : std::max(loud, 2.0f * heard)) * std::max(gain, 1.0f);
         const bool over = odd || most > line;
         hot = !odd && most > 1.0f;
         if (holding) {
-            if (over || grown) { silence(l, r, frames); calm = 0; return Verdict::Silenced; }
-            if ((calm += frames) >= uint32_t(calm_seconds * rate)) { holding = false; calm = 0; }
+            if (over || grown) {
+                silence(l, r, frames);
+                if (calm > 0 && again < most_again) ++again; // it had come back under, and went over again
+                calm = 0;
+                return Verdict::Silenced;
+            }
+            if ((calm += frames) >= uint32_t(calm_seconds * rate) << again) { holding = false; calm = 0; recent = uint32_t(again_seconds * rate); }
             return Verdict::Calm;
         }
+        if (recent > frames) recent -= frames;
+        else recent = again = 0;
         if (odd) { trip(l, r, frames, Why::NotANumber); return Verdict::Tripped; }
         if (grown) { trip(l, r, frames, Why::Growing); ++grown_trips; return Verdict::Tripped; }
         if (!over) { loud_for = loud_for > frames ? loud_for - frames : 0; return Verdict::Calm; } // a short dip under it is not calm yet
@@ -166,6 +178,7 @@ private:
     static void silence(float* l, float* r, unsigned frames) { std::fill(l, l + frames, 0.0f); std::fill(r, r + frames, 0.0f); }
     void trip(float* l, float* r, unsigned frames, Why w) {
         silence(l, r, frames);
+        if (recent && again < most_again) ++again;
         holding = true; calm = 0; loud_for = 0; hot = false; heard = 0; heard_left = 0; why = w;
         run = 0; rising_for = 0; measured = false;
     }
@@ -198,6 +211,8 @@ private:
     uint32_t heard_left = 0;  // frames that counts for still
     uint32_t loud_for = 0;    // frames it has been over the line lately, twice over (under counts it down once)
     uint32_t calm = 0;        // after a trip: frames under the line since
+    uint32_t recent = 0;      // frames after that in which another trip counts as the same runaway
+    uint32_t again = 0;       // how often it has come back (most_again at most)
     bool holding = false;     // tripped and not calm yet
     bool hot = false;         // the last block it gave was over full scale
     Why why = Why::Loud;

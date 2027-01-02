@@ -1619,6 +1619,7 @@ void EngineHost::run_chain(unsigned chain, float* left, float* right, unsigned f
         if (effect.kind() == EffectKind::Plugin) { // the rack's plug-in for the entry it names; none yet: through
             quiet = false; why = 'p'; // a plug-in rests by its own gate
             auto* runner = runner_of(unsigned(effect.param(0)));
+            if (!runner) plugin_watched[chain][k] = nullptr; // the next one is another, at the same address too
             if (runner && !effect.bypassed()) {
                 // The runaway guard (engine/runaway.h; Found OS 0.8.1, Worn PK): a third-party plug-in can run away too.
                 // It cannot be cleared as Melodee's own are, so it is reset as far as the audio thread can, and kept
