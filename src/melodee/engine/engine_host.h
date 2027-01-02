@@ -1114,6 +1114,7 @@ private:
     struct ChainRest { uint32_t quiet = 0, stamp = 0; double quarter = 0; float rate = 0; bool asleep = false; char why = 'i'; uint8_t wait = 0; };
     std::array<ChainRest, mix_chain_count> chain_rest {};
     std::array<std::array<RunawayWatch, max_slots>, mix_chain_count> plugin_watch {}; // the guard on each plug-in slot (runaway.h)
+    std::array<std::array<const PluginRunner*, max_slots>, mix_chain_count> plugin_watched {}; // and whose it is
     static constexpr uint32_t rest_after = 2 * DelayPool::half + block;
     static constexpr uint8_t rest_retry = 32; // blocks
     uint32_t chain_stamp(unsigned chain) const { uint32_t sum = 0; for (const auto& e : fx[chain]) sum += e.changes(); return sum; }

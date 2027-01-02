@@ -20,8 +20,10 @@
 // lines, filters, reverb tanks), and the log below names it for the screen and counts it for `status`. Loud is
 // measured against what the effect heard lately and the gain its own settings give (an EQ's boost, a compressor's
 // makeup): a hot mix through a bus reverb, or a +12 dB boost the knob asked for, is not a runaway. After it trips it
-// is silent whenever it is over full scale, until it has been under it for a second, so one that cannot be cleared
-// (a plug-in) never gets another burst.
+// is silent whenever it is over full scale, or over twice what it is given if that is more, until it has been under
+// that for a second: one that cannot be cleared (a plug-in) never gets another burst up to +12 dBFS, and a hot sound
+// passed through as it is comes back (Found OS 1.0.1: until then it was held to full scale alone, and a hot sound
+// stayed silent for as long as it was hot).
 //
 // Growing (Found OS 0.8.2, Worn PK, 2026-11-27): a slow climb, as the unit's Shimmer made (0.13 dB a second there),
 // takes minutes to reach +12 dBFS and sits at full scale at the jacks all that while. So the guard also looks at what
@@ -47,8 +49,8 @@
 // however long it climbs; with every key up, a release tail falls and is never rising, and a climb that keeps going
 // for the rule's length (30 s at 0.1 dB a second) is a runaway. Loud and not a number hold whatever is playing.
 // Cost: a pass over the block after the effect (NEON, four samples at a time); before it, a pass over the input only
-// until the input's first loud block in each second (one block in 345 while music plays) or while what came out was
-// over full scale; and the output's energy only while its second is still measured.
+// until the input's first loud block in each second (one block in 345 while music plays), or while what came out was
+// over full scale or it is held after a trip; and the output's energy only while its second is still measured.
 namespace melodee {
 
 // Where an effect runs, for the notice. Chain: chain * max_slots + slot (model/project.h numbers the chains); Pad:
@@ -72,9 +74,9 @@ inline float block_peak(const float* l, const float* r, unsigned frames) {
 #endif
     for (; f < frames; ++f) {
         const float a = std::fabs(l[f]), b = std::fabs(r[f]);
-        if (!(a <= most)) most = a; // a NaN too, and it stays
-        if (!(b <= most)) most = b;
-        if (most != most) return most;
+        if (most != most) return most; // a NaN found already stays: nothing compares greater than it
+        if (!(a <= most)) most = a;    // a NaN too
+        if (most == most && !(b <= most)) most = b;
     }
     return most;
 }
@@ -117,18 +119,19 @@ public:
     enum class Verdict : uint8_t { Calm, Tripped, Silenced }; // Tripped: this block, first; Silenced: held after it
     enum class Why : uint8_t { Loud, NotANumber, Growing };
 
-    // Before the effect runs: what it is given, while it matters (what came out last was over full scale, or this
-    // second's input has been quiet so far).
-    bool wants_input() const { return hot || heard > 0 || open; }
+    // Before the effect runs: what it is given, while it matters (what came out last was over full scale, this
+    // second's input has been quiet so far, or it is held after a trip).
+    bool wants_input() const { return hot || heard > 0 || open || holding; }
     // An instrument's instead of hear() (Found OS 0.8.6, above): before each block, whether anything plays into it. A
     // second with something playing at any time in it is not measured for Growing.
     void hear_notes(bool playing) { if (playing) open = false; }
     void hear(const float* l, const float* r, unsigned frames, float rate) {
         const float most = block_peak(l, r, frames);
         if (open) { if (most < quiet_input) in_most = std::max(in_most, most); else open = false; } // a NaN closes it too
-        if (most > 2.0f && most >= heard) { heard = most; heard_left = uint32_t(heard_seconds * rate); }
+        const float least = (holding ? 1.0f : loud) / 2; // where twice it passes check()'s line
+        if (most > least && most >= heard) { heard = most; heard_left = uint32_t(heard_seconds * rate); }
         else if (heard_left > frames) heard_left -= frames;
-        else { heard = most > 2.0f ? most : 0.0f; heard_left = heard > 0 ? uint32_t(heard_seconds * rate) : 0; }
+        else { heard = most > least ? most : 0.0f; heard_left = heard > 0 ? uint32_t(heard_seconds * rate) : 0; }
     }
     // After: what it gave. `gain`: the most its own settings raise a sound by; infinite where it holds no loop (a
     // strip: not a number is all it is held to). Silenced or tripped, the block is silence when this returns; the
@@ -137,7 +140,7 @@ public:
         const float most = block_peak(l, r, frames);
         const bool odd = !(most <= std::numeric_limits<float>::max()); // not a number, or infinite
         const bool grown = !odd && gain <= std::numeric_limits<float>::max() && grows(l, r, frames, rate, most, std::max(gain, 1.0f));
-        // Tripped, it is held to full scale until it is calm: one that cannot be cleared and climbs again (a plug-in)
+        // Tripped, it is held to full scale (or twice what it is given) until it is calm: one that cannot be cleared and climbs again (a plug-in)
         // gets no more bursts up to +12 dBFS meanwhile.
         const float line = std::max(holding ? 1.0f : loud, 2.0f * heard) * std::max(gain, 1.0f);
         const bool over = odd || most > line;
@@ -191,7 +194,7 @@ private:
         };
         return steady(growing_windows, growing_least_db, growing_rising) || steady(fast_windows, fast_least_db, fast_rising);
     }
-    float heard = 0;          // the loudest over +6 dBFS it was given lately
+    float heard = 0;          // the loudest it was given lately, where twice it passes check()'s line
     uint32_t heard_left = 0;  // frames that counts for still
     uint32_t loud_for = 0;    // frames it has been over the line lately, twice over (under counts it down once)
     uint32_t calm = 0;        // after a trip: frames under the line since

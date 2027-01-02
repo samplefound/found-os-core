@@ -1624,6 +1624,7 @@ void EngineHost::run_chain(unsigned chain, float* left, float* right, unsigned f
                 // It cannot be cleared as Melodee's own are, so it is reset as far as the audio thread can, and kept
                 // silent for as long as it stays loud.
                 auto& watch = plugin_watch[chain][k];
+                if (plugin_watched[chain][k] != runner) { plugin_watched[chain][k] = runner; watch.reset(); } // another plug-in
                 const bool guarded = runaway_guard_on.load(std::memory_order_relaxed);
                 if (guarded && watch.wants_input()) watch.hear(left, right, frames, dsp::sample_rate());
                 runner->render(left, right, frames);
@@ -2516,6 +2517,7 @@ void EngineHost::run_sources(unsigned frames, bool held) {
         span.tempo = tempo / 10.0;
         span.pads = slot.live_pads.data();
         span.pad_count = slot.live_pad_count;
+        span.length = double(std::max<uint32_t>(patterns[t][slot.pattern]->length, 1)) / ticks_per_quarter;
         double now = slot.live_until, rate = 0; // rate: quarter notes a frame
         if (plays) {
             now = live_clock(slot, 0);
