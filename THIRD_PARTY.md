@@ -6,7 +6,8 @@ ellic-core: Copyright (c) 2026 Kerem Kilic (Ellic Studio), MIT (`LICENSE`).
 Every source file here is Ellic Studio's own, except those whose header names
 Sample Found (below). Melodee's engines, sequencer and effects are written
 for this project; no Melodee firmware or DSP source is in it.
-`src/melodee/dsp/sinc.h` and `src/melodee/engine/spsc_queue.h` are copies of Ellic Studio's own sample-base code, relicensed here.
+`src/melodee/dsp/sinc.h` and `src/melodee/engine/spsc_queue.h` are
+copies of Ellic Studio's own sample-base code, relicensed here.
 
 ## Found OS's own files
 

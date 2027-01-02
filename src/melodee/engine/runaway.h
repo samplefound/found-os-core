@@ -23,9 +23,9 @@
 // is silent whenever it is over full scale, or over twice what it is given if that is more, until it has been under
 // that for a second: one that cannot be cleared (a plug-in) never gets another burst up to +12 dBFS, and a hot sound
 // passed through as it is comes back (Found OS 1.0.1: until then it was held to full scale alone, and a hot sound
-// stayed silent for as long as it was hot). That is for one catch. Caught again within 30 s, or over that line again
+// stayed silent for as long as it was hot). That is for one catch. Caught again within 5 minutes (a slow climb takes that long), or over that line again
 // once it had come back under it, it is running away still, so from then on it is held to full scale alone, and the
-// second it must stay under it doubles each time, to 32 s. 30 s without another and it starts over.
+// second it must stay under it doubles each time, to 32 s. 5 minutes without another and it starts over.
 //
 // Growing (Found OS 0.8.2, Worn PK, 2026-11-27): a slow climb, as the unit's Shimmer made (0.13 dB a second there),
 // takes minutes to reach +12 dBFS and sits at full scale at the jacks all that while. So the guard also looks at what
@@ -106,7 +106,7 @@ public:
     static constexpr float hold_seconds = 0.05f;  // held over it that long
     static constexpr float calm_seconds = 1.0f;   // under it that long after a trip: heard again
     static constexpr float heard_seconds = 1.0f;  // a hot input counts that long
-    static constexpr float again_seconds = 30.0f; // caught again within it: still running away (Found OS 1.0.1)
+    static constexpr float again_seconds = 300.0f; // caught again within it: still running away (Found OS 1.0.1)
     static constexpr unsigned most_again = 5;     // calm_seconds doubled so often at most: 32 s
     // Growing (above).
     static constexpr float window_seconds = 1.0f;

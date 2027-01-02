@@ -694,6 +694,21 @@ void guard_watch() {
             std::printf("RUNAWAY again, input %.1f, %.0f dB/s: over its input and full scale %.2f s of 120, %.2f s after the first 30\n", double(dry), double(climb), over, over_late);
             CHECK(over_late == 0 && over < 12); // 1.0.0 let the slow one back again and again for good
         }
+    for (float climb : {1.0f, 2.0f, 5.0f}) { // a slow one under a sound at full scale, which climbs for most of a minute between catches
+        RunawayWatch w;
+        const float step = std::pow(10.0f, climb / 20 * block / fs);
+        float loop = 0.001f;
+        double burst_late = 0;
+        for (unsigned b = 0; b < unsigned(600 * fs / block); ++b) {
+            fill(1.0f);
+            if (w.wants_input()) w.hear(l.data(), r.data(), block, fs);
+            fill(1.0f + (loop *= step));
+            if (w.check(l.data(), r.data(), block, fs) != V::Calm) loop = 0.001f;
+            if (l[0] > 2.0f && b * block > 200 * fs) burst_late += double(block) / fs;
+        }
+        std::printf("RUNAWAY slow, input 1.0, %.0f dB/s: over +6 dBFS %.2f s of the last 400\n", double(climb), burst_late);
+        CHECK(burst_late == 0);
+    }
     { // an infinite sample given to it is no measure of what may come out
         RunawayWatch w;
         fill(5); w.check(l.data(), r.data(), block, fs);
