@@ -23,7 +23,7 @@ Found OS adds this repository as its `core/` submodule and includes `core.mk`, w
 make -j4 test
 ```
 
-The stress test runs every effect through a minute of silence, so it takes a while: close to an hour of processor time, shared between the cores.
+The stress test runs every effect through a minute of silence, so it takes a while: one to two hours of processor time, shared between the cores.
 
 ## Report a problem
 
