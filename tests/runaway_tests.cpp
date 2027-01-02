@@ -611,7 +611,7 @@ unsigned guard_failed = 0;
 constexpr float nan_ = std::numeric_limits<float>::quiet_NaN();
 
 // The watch alone: silence and a steady sound leave it calm; loud for 50 ms on end trips it, and the block it trips on is silence; tripped, it stays silent while loud, and after a calm second
-// it listens again; not a number trips it at once; a hot input passed through, or a gain its settings ask for, does not.
+// it listens again, a hot input passed through as it is counting as calm; not a number trips it at once; a hot input passed through, or a gain its settings ask for, does not.
 void guard_watch() {
     const float fs = 44100;
     std::array<float, block> l {}, r {};
@@ -641,12 +641,81 @@ void guard_watch() {
         for (unsigned b = 0; b < 200; ++b) { fill(5); again += w.check(l.data(), r.data(), block, fs) == V::Tripped; }
         CHECK(again == 1);
     }
+    for (unsigned frames : {1u, 3u, 7u, block}) // one NaN anywhere on either side is found, whatever the block's length
+        for (unsigned at = 0; at < frames; ++at)
+            for (auto* side : {&l, &r}) {
+                fill(0.2f); (*side)[at] = nan_;
+                CHECK(std::isnan(block_peak(l.data(), r.data(), frames)));
+            }
     {
         RunawayWatch w;
         fill(0.2f); l[17] = nan_;
         CHECK(w.check(l.data(), r.data(), block, fs) == V::Tripped && silent() && w.why_now() == RunawayWatch::Why::NotANumber);
         fill(std::numeric_limits<float>::infinity());
         CHECK(w.check(l.data(), r.data(), block, fs) == V::Silenced && silent());
+    }
+    for (float through : {0.9f, 1.3f, 1.9f, 5.0f}) { // one NaN, and the same sound through it as it is: heard again
+        RunawayWatch w;
+        unsigned tripped = 0, silenced = 0;
+        for (unsigned b = 0; b < 1000; ++b) {
+            fill(through);
+            if (w.wants_input()) w.hear(l.data(), r.data(), block, fs);
+            if (b == 100) l[17] = nan_;
+            const auto v = w.check(l.data(), r.data(), block, fs);
+            tripped += v == V::Tripped; silenced += v == V::Silenced;
+        }
+        CHECK(tripped == 1 && silenced <= 1 && !w.held() && !silent());
+    }
+    { // one NaN in a quiet passage, and a hot block right after it: not one block of it lost
+        RunawayWatch w;
+        unsigned silenced = 0;
+        for (unsigned b = 0; b < 400; ++b) {
+            fill(b < 110 ? 0.2f : 1.5f);
+            if (w.wants_input()) w.hear(l.data(), r.data(), block, fs);
+            if (b == 100) l[17] = nan_;
+            silenced += w.check(l.data(), r.data(), block, fs) == V::Silenced;
+        }
+        CHECK(silenced == 0);
+    }
+    for (float dry : {0.0f, 0.5f, 1.0f, 1.9f}) // a real runaway under it: a loop climbing 60 and 12 dB a second, cleared at each catch
+        for (float climb : {60.0f, 12.0f}) {
+            RunawayWatch w;
+            const float step = std::pow(10.0f, climb / 20 * block / fs);
+            float loop = 0.001f;
+            double over_late = 0, over = 0;
+            for (unsigned b = 0; b < unsigned(120 * fs / block); ++b) {
+                fill(dry);
+                if (w.wants_input()) w.hear(l.data(), r.data(), block, fs);
+                fill(dry + (loop *= step));
+                if (w.check(l.data(), r.data(), block, fs) != V::Calm) loop = 0.001f;
+                const double t = double(block) / fs;
+                if (l[0] > std::max(1.0f, dry) * 1.0001f) { over += t; if (b * block > 30 * fs) over_late += t; }
+            }
+            std::printf("RUNAWAY again, input %.1f, %.0f dB/s: over its input and full scale %.2f s of 120, %.2f s after the first 30\n", double(dry), double(climb), over, over_late);
+            CHECK(over_late == 0 && over < 12); // 1.0.0 let the slow one back again and again for good
+        }
+    for (float climb : {1.0f, 2.0f, 5.0f}) { // a slow one under a sound at full scale, which climbs for most of a minute between catches
+        RunawayWatch w;
+        const float step = std::pow(10.0f, climb / 20 * block / fs);
+        float loop = 0.001f;
+        double burst_late = 0;
+        for (unsigned b = 0; b < unsigned(600 * fs / block); ++b) {
+            fill(1.0f);
+            if (w.wants_input()) w.hear(l.data(), r.data(), block, fs);
+            fill(1.0f + (loop *= step));
+            if (w.check(l.data(), r.data(), block, fs) != V::Calm) loop = 0.001f;
+            if (l[0] > 2.0f && b * block > 200 * fs) burst_late += double(block) / fs;
+        }
+        std::printf("RUNAWAY slow, input 1.0, %.0f dB/s: over +6 dBFS %.2f s of the last 400\n", double(climb), burst_late);
+        CHECK(burst_late == 0);
+    }
+    { // an infinite sample given to it is no measure of what may come out
+        RunawayWatch w;
+        fill(5); w.check(l.data(), r.data(), block, fs);
+        fill(std::numeric_limits<float>::infinity()); w.hear(l.data(), r.data(), block, fs);
+        unsigned passed = 0;
+        for (unsigned b = 0; b < 300; ++b) { fill(50); passed += w.check(l.data(), r.data(), block, fs) == V::Calm; }
+        CHECK(passed * block <= 0.1 * fs);
     }
     {
         RunawayWatch hot, boosted;
@@ -756,11 +825,21 @@ void guard_effect() {
         if (b > 40 && b < 200) heard_after |= std::fabs(l[0]) > 0.01f;
     }
     CHECK(silenced && finite_after && heard_after);
+    CHECK(!echo->runaway_watch().held()); // its line was cleared: left in it, the NaN comes round again for good
     CHECK(runaway_log.resets.load() == before + 1);
     const uint32_t last = runaway_log.last.load();
     CHECK(RunawayLog::site_of(last) == runaway_site(RunawayPlace::Chain, 2 * max_slots + 1));
     CHECK(RunawayLog::kind_of(last) == uint8_t(EffectKind::Echo) && RunawayLog::not_a_number(last));
     echo->set_kind(EffectKind::None, pool);
+
+    // Another effect in the slot is watched afresh.
+    auto slot = std::make_unique<Effect>();
+    slot->set_kind(EffectKind::Width, pool);
+    l.fill(0.2f); r.fill(0.2f); l[5] = nan_;
+    slot->process(l.data(), r.data(), block);
+    CHECK(slot->runaway_watch().held());
+    slot->set_kind(EffectKind::Drive, pool);
+    CHECK(!slot->runaway_watch().held());
 
     // An Echo at FEEDBACK 95 on a sixteenth (1/16 SYNC, TONE 0, MIX 100) under a held full-scale 40 Hz tone builds
     // to +24 dBFS: guarded, it is held under +12 dBFS but for 100 ms at a time.
@@ -809,6 +888,14 @@ void guard_punch() {
     CHECK(runaway_log.resets.load() == before + 1);
     const uint32_t last = runaway_log.last.load();
     CHECK(RunawayLog::site_of(last) == runaway_site(RunawayPlace::Punch, 0) && RunawayLog::kind_of(last) == uint8_t(PunchKind::Echo));
+    // The next press is watched afresh: it plays, on a hot input too.
+    punch->start(PunchKind::Echo, 1.0f, 88200, 5512.5, 2);
+    CHECK(!punch->runaway_watch().held());
+    for (unsigned b = 0; b < 344; ++b) {
+        for (unsigned f = 0; f < block; ++f) l[f] = r[f] = 1.2f * std::sin(float(b * block + f) * 0.05f);
+        punch->process(l.data(), r.data(), block);
+    }
+    CHECK(punch->on());
 }
 
 // A mixer strip and the master compressor hold no loop, but a sample that is not a number would stay in a strip's
@@ -909,6 +996,12 @@ void guard_host() {
         CHECK(RunawayLog::site_of(last) == runaway_site(RunawayPlace::Chain, 0) && RunawayLog::kind_of(last) == uint8_t(EffectKind::Plugin));
         CHECK(!RunawayLog::not_a_number(last));
         CHECK(double(full) * block / rate <= 0.1);
+        // Another plug-in in its place is watched afresh: a little over full scale, it is heard.
+        Instrument hot; hot.level = 1.3f;
+        CHECK(host->offer_plugin(7, &hot));
+        double heard = 0;
+        for (unsigned b = 0; b < rate / block; ++b) { host->render(out.data(), block, 1); heard = peak_of(); }
+        CHECK(heard > 0.3);
     }
     {
         auto project = std::make_unique<Project>();

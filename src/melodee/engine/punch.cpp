@@ -48,6 +48,7 @@ void Punch::start(PunchKind k, float d, double bar_samples, double grid_samples,
     if (!left) return;
     kind = k; depth = d; bar = std::max(256.0, bar_samples); grid = std::clamp(grid_samples, 64.0, bar);
     set_params(values);
+    watch.reset(); // each press is watched afresh (Found OS 1.0.1)
     held = true; fading = 0; age = begun = 0; lag = 0; speed = 1;
     {
         auto& pf = per_frame;

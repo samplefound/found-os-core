@@ -3,20 +3,27 @@
 ## The core
 
 ellic-core: Copyright (c) 2026 Kerem Kilic (Ellic Studio), MIT (`LICENSE`).
-Every source file here is Ellic Studio's own. Melodee's engines, sequencer
-and effects are written for this project; no Melodee firmware or DSP source
-is in it. `src/melodee/dsp/sinc.h` and `src/melodee/engine/spsc_queue.h`
-are copies of Ellic Studio's own sample-base code, relicensed here.
+Every source file here is Ellic Studio's own, except those whose header names
+Sample Found (below). Melodee's engines, sequencer and effects are written
+for this project; no Melodee firmware or DSP source is in it.
+`src/melodee/dsp/sinc.h` and `src/melodee/engine/spsc_queue.h` are
+copies of Ellic Studio's own sample-base code, relicensed here.
+
+## Found OS's own files
+
+Files Sample Found wrote for Found OS: Copyright (C) 2026 Sample Found. Each
+header gives its license, AGPL-3.0-only for most and MIT for the rest, so a
+program built from the whole of this repository is under the AGPL.
 
 ## JUCE
 
 The core includes JUCE's `juce_core` and `juce_audio_formats` (XML, JSON,
 files; AIFF, FLAC, Ogg and MP3 decoding in `shell/sample_decode.cpp`), from
 the product's own JUCE checkout: JUCE is not in this repository. JUCE is
-licensed under the AGPLv3 or a commercial JUCE licence, so the MIT licence
+licensed under the AGPLv3 or a commercial JUCE license, so the MIT license
 here covers the core's source, not a binary built with JUCE. A product that
 ships a binary under the AGPL (melodee-sample, melodee-move) uses JUCE under
-the AGPLv3; one that does not needs a commercial JUCE licence, or the files
+the AGPLv3; one that does not needs a commercial JUCE license, or the files
 that include JUCE written without it:
 
 - `shell/sample_decode.cpp` (`juce_audio_formats`)

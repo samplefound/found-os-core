@@ -85,6 +85,7 @@ void Effect::set_kind(EffectKind kind, DelayPool& pool, bool ready) {
     for (unsigned n = 0; n < effect_params; ++n) p[n] = info.params[n].label ? info.params[n].initial : 0;
     on = bypass ? 0.0f : 1.0f; resting = false; // a new kind starts where Bypass is, not fading
     reset_state();
+    watch.reset(); // another effect: watched afresh (Found OS 1.0.1)
     ++changed;
     if (ready) update();
 }

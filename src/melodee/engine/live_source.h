@@ -44,6 +44,7 @@ struct LiveSpan {
     unsigned track = 0;
     double start = 0, end = 0;       // [start, end), quarter notes; end >= start
     double tempo = 120;              // beats a minute
+    double length = 0;               // the pattern playing, quarter notes on this clock; 0: not said
     bool running = false;            // the transport plays, any count-in over; false: it stopped (said once)
     bool moved = false;              // running, and the clock does not carry on from the last span: a start or a jump
     const LivePad* pads = nullptr;   // the source's pads since the last span, in the order they landed
